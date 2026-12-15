@@ -27,9 +27,7 @@ jobs:
 
       - name: Build (if applicable)
         run: |
-          if [ -f package.json ] && grep -q "build" package.json; then
-            npm run build
-          fi
+          npm run build --if-present
 
       - name: Extract version
         id: get_version
@@ -63,10 +61,9 @@ jobs:
       - name: Create ZIP
         if: steps.version_check.outputs.changed == 'true'
         run: |
-          zip -r markdown-to-servicenow-v${VERSION}.zip \
-            manifest.json \
-            $(ls -d background content popup lib icons 2>/dev/null) \
-            --exclude "*.DS_Store"
+          # Package only runtime files and validate manifest references
+          # (includes shared/ and editor/, unlike a hand-written zip list).
+          npm run package
 
       - name: Upload artifact
         if: steps.version_check.outputs.changed == 'true'
@@ -79,8 +76,8 @@ jobs:
         if: steps.version_check.outputs.changed == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ env.VERSION }}
-          name: v${{ env.VERSION }}
+          tag_name: ${{ env.VERSION }}
+          name: ${{ env.VERSION }}
           files: markdown-to-servicenow-v${{ env.VERSION }}.zip
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
