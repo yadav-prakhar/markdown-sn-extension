@@ -5,6 +5,28 @@ All notable changes to the "Markdown to ServiceNow" extension will be documented
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.3.0] - 2026-12-15
+
+### Added
+
+- **Modal Editor** — shadow-DOM editor opened from the toolbar Preview button or the draft badge, with a CodeMirror 6 editor (native textarea fallback when CodeMirror is unavailable), formatting toolbar, keyboard shortcuts, Preview and ServiceNow Output tabs, live diagnostics, responsive layout and exact output copy/download
+- **Per-record/field Drafts** — drafts persist through the background draft repository (`mdsn.drafts.v1.*`) with autosave, restore/conflict chooser, discard, apply tracking and a draft badge on journal toolbars
+- **Post Detection & Draft Cleanup** — classic activity-stream Post actions clear the applied draft, undo snapshot and badge after a confirmed post; contenteditable/unknown fields never auto-clear and offer a conservative “Posted? Clear draft” two-step confirmation
+- **Contenteditable & Workspace Journal Support** — semantic contenteditable journal editors (Workspace / activity stream) are discovered alongside classic textarea fields; toolbars are injected safely outside editable regions and isolated inside open shadow roots
+- **Sanitized Preview** — allowlist DOM sanitizer (`MdSnSanitizer`) for preview HTML; custom alerts and diagnostics carried into the modal
+- **Snippet Search & Favorites** — modal snippet picker adds search and favorites alongside the in-page snippet dropdown
+- **Popup Draft Migration** — popup input persists under `mdsn.popupDraft.v1` and migrates the legacy last-input value without touching journal drafts
+
+### Changed
+
+- Content script is now a composition root built on journal discovery/adapters, centralized verified field writes (`writeJournalValue`), toolbar placement/isolation, draft persistence and post tracking
+- Toolbars gain a draft badge (`Draft` / `Posted? Clear draft`) alongside Convert, Preview, Alert, Snippets, Restore and Cheatsheet buttons
+- Pretty-printing / exact output verified through the modal output view; popup draft storage separated from journal drafts
+
+### Security
+
+- Preview rendering sanitizes converted HTML through the DOM allowlist sanitizer (scripts, event handlers and `javascript:` URLs removed; unsafe `<style>` blocks dropped)
+
 ## [3.2.0] - 2026-04-28
 
 ### Added

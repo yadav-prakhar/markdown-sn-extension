@@ -27,7 +27,8 @@ CI job: none — run locally before tagging.
 
 ## Registry / Distribution
 **Chrome Web Store** — browser extension distributed manually:
-- Create a zip of the extension directory (excluding dev files like `node_modules`, `tests`, `scripts`, `.omc`, `vitest.config.js`, `package*.json`)
+- Build the upload zip with `npm run package` (`scripts/package-release.sh`). It includes only runtime files (`manifest.json`, `background/`, `content/`, `shared/`, `editor/*.js`, `lib/`, `popup/`, `icons/`) and excludes `node_modules`, `tests`, `scripts`, `docs`, `.omc`, `vitest.config.js`, `package*.json`
+- Verify `editor/codemirror.bundle.js` is in the zip and every manifest-referenced file resolves (the script checks this)
 - Upload zip to Chrome Web Store developer dashboard
 - Update the store listing description (see ## Chrome Web Store Description below)
 
@@ -140,14 +141,53 @@ SNIPPETS
 Save your most-used Markdown blocks as reusable snippets:
 
 • Insert snippets from the in-page toolbar or popup with one click
+• Search snippets and star favorites in the editor's snippet picker
 • Save raw Markdown or the converted output directly from the preview
 • Delete snippets inline from the picker — no settings screen needed
 • Manage all snippets from the Snippets Manager in both toolbar and popup
 
 
 ——————————————————————————
+  MARKDOWN EDITOR
+——————————————————————————
+
+The preview modal is a full editor, not a read-only pane:
+
+• CodeMirror 6 editing with Markdown syntax highlighting and line numbers
+• Formatting toolbar — headings, lists, quotes, bold/italic, code, tables, links, images, alerts
+• Keyboard shortcuts (⌘/Ctrl + B, I, K, E, Shift+X) and undo/redo
+• Live diagnostics for unclosed code fences, malformed tables, and already-converted content
+• Preview and ServiceNow Output tabs, with copy and download
+• Automatically falls back to a plain editor if the rich editor cannot load
+
+
+——————————————————————————
+  DRAFTS
+——————————————————————————
+
+Never lose a work note again:
+
+• Drafts save automatically as you type, per ServiceNow instance, record and journal field
+• Close the modal, switch records, or reload the page — your Markdown comes back
+• Restore banner, conflict chooser, and “use field text instead” when the field also changed
+• Drafts clear only after you post — closing or discarding never touches the ServiceNow field
+• Drafts are stored locally in your browser; nothing is uploaded anywhere
+
+
+——————————————————————————
   WHAT'S NEW
 ——————————————————————————
+
+v3.3.0 — Markdown editor + drafts
+• Full Markdown editor in the preview modal (CodeMirror 6) with toolbar, shortcuts and diagnostics
+• Drafts that survive closing the modal, switching records, and reloading the page
+• Apply is separate from Post — drafts clear only after a confirmed post
+• Works with classic activity-stream fields and semantic contenteditable journal editors
+• Sanitized preview for safer rendering; snippet search and favorites; popup draft migration
+
+v3.2.0 — Popup redesign
+• Popup opens in a dedicated side-by-side tab layout
+• Warning before creating a duplicate custom alert
 
 v3.1.0 — Snippet improvements
 • Save snippets directly from the preview modal (Markdown or converted output)
@@ -179,7 +219,7 @@ v1.0.0 — Initial release
   PRIVACY
 ——————————————————————————
 
-🔒 Everything runs locally in your browser. No data is collected, transmitted, or stored on any server. No accounts, no tracking, no analytics.
+🔒 Everything runs locally in your browser. No data is collected, transmitted, or stored on any server. Journal drafts and preferences live in Chrome's local extension storage. No accounts, no tracking, no analytics. Note: the preview may load images you reference by URL, which requests those images from their host.
 
 
 ——————————————————————————

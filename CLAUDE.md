@@ -8,10 +8,13 @@ Project instructions for Claude Code when working with this repository.
 1. **Popup converter** - Click extension icon, paste markdown, copy output
    - New tab layout for side-by-side input/output
    - Duplicate alert detection warns before creating duplicate custom alerts
+   - Popup draft persists under `mdsn.popupDraft.v1` and migrates legacy input
 2. **Context menu** - Right-click selected text to convert
-3. **In-page buttons** - Convert buttons on ServiceNow journal fields
+3. **In-page buttons + modal editor** - Toolbars on ServiceNow journal fields with Convert, Preview/Editor modal (CodeMirror 6 with native fallback), alert picker, snippets, restore, cheatsheet and draft badge
+   - Per-record/field drafts with background draft repository, autosave/restore/conflict/discard/apply, post tracking and draft cleanup
+   - Classic + Workspace textarea and semantic contenteditable journal fields (including open shadow roots)
 
-**Version:** 3.1.0
+**Version:** 3.3.0
 **Library:** markdown-servicenow v2.0.0 (bundled)
 
 ## Quick Reference
@@ -41,6 +44,10 @@ npm run test:ui
 # Run specific test file
 npm test -- tests/unit/lib/markdown-blockquotes.test.js
 
+# Rebuild / verify the CodeMirror 6 editor bundle
+npm run build:editor
+npm run check:editor
+
 # Regenerate extension icons
 node scripts/generate-icons.js
 
@@ -60,28 +67,50 @@ bash scripts/install-hooks.sh
 ## Project Structure
 
 ```
-├── manifest.json              # Chrome Extension manifest (V3)
+├── manifest.json              # Chrome Extension manifest (V3, 16 content scripts in order)
 ├── background/
-│   └── background.js          # Service worker - context menu, message handling
+│   ├── background.js          # Service worker - context menu, message routing
+│   └── draft-repository.js    # Storage-backed draft repository (per-key queue)
+├── shared/
+│   └── draft-protocol.js      # Draft schema, keys, states, restore decision
 ├── content/
-│   ├── content.js             # Injected into ServiceNow pages
-│   └── content.css            # Toolbar and notification styles
+│   ├── content.js             # Composition root: discovery, toolbars, modal wiring, pickers, drafts, post tracking
+│   ├── content.css            # Toolbar, badge, notification styles (light DOM)
+│   ├── editor-modal.js        # Shadow-DOM modal editor lifecycle
+│   ├── editor-modal-styles.js # Modal CSS as classic script
+│   ├── journal-adapters.js    # Textarea + semantic contenteditable adapters
+│   ├── journal-discovery.js   # Field discovery + MutationObserver across open shadow roots
+│   ├── journal-context.js     # Draft identity resolution (origin/table/record/field)
+│   ├── journal-toolbar.js     # Safe placement + shadow-isolated toolbar injection
+│   ├── post-tracker.js        # Conservative classic Post intent/confirm watcher
+│   ├── sanitizer.js           # DOM allowlist sanitizer for preview HTML
+│   └── snippet-picker.js      # Search/favorites modal snippet picker
+├── editor/
+│   ├── commands.js            # Markdown formatting commands/shortcuts
+│   ├── codemirror.bundle.js   # Built CodeMirror 6 IIFE (global MdSnCM)
+│   ├── editor.js              # Editor controller (CM6 + native fallback)
+│   ├── diagnostics.js         # Stats + Markdown lint warnings
+│   ├── src/codemirror-entry.js
+│   └── README.md
 ├── popup/
 │   ├── popup.html             # Popup UI structure
-│   ├── popup.js               # Live conversion with debouncing
+│   ├── popup.js               # Live conversion with debouncing + popup draft
 │   └── popup.css              # Popup styles
 ├── lib/
 │   └── markdown-servicenow.js # Bundled conversion library
 ├── icons/
 │   ├── Icon.svg               # Source SVG
 │   └── Icon{16,32,48,64,128}.png
+├── scripts/
+│   ├── build-editor.mjs       # esbuild CodeMirror bundle + size budget
+│   └── generate-icons.js
 ├── tests/
-│   ├── fixtures/              # Test data (markdown-samples.js)
-│   ├── mocks/                 # Chrome API mocks
-│   ├── setup/                 # Vitest setup and helpers
-│   └── unit/                  # Unit tests by component
-├── vitest.config.js           # Test configuration
-└── package.json               # Test dependencies only
+│   ├── fixtures/              # markdown-samples.js + journal-fixtures.js
+│   ├── mocks/                 # Stateful Chrome API mocks
+│   ├── setup/                 # Vitest setup and vm.Script loader
+│   └── unit/                  # Unit tests (lib, background, content, drafts, editor, popup)
+├── vitest.config.js           # Test + coverage configuration
+└── package.json               # Test dev dependencies and editor scripts
 ```
 
 ## Architecture
@@ -90,9 +119,13 @@ bash scripts/install-hooks.sh
 
 | Component | File | Purpose |
 |-----------|------|---------|
-| **Background Worker** | `background/background.js` | Context menu, message routing |
-| **Content Script** | `content/content.js` | Field detection, toolbar injection, in-place conversion, preview modal, snippets, undo |
-| **Popup** | `popup/popup.js` | Standalone converter UI |
+| **Background Worker** | `background/background.js` | Context menu, message routing (`convert`, draft actions) |
+| **Draft Repository** | `background/draft-repository.js` | Per-key serialized storage ops over draft protocol |
+| **Content Composition Root** | `content/content.js` | Discovery via `MdSnJournalDiscovery`, adapter resolution, toolbar injection, centralized verified writes, modal wiring, pickers, draft badge, post tracking, `convertSelection` |
+| **Journal Modules** | `content/journal-*.js` | Adapters, identity/context, discovery/observer, toolbar placement/isolation |
+| **Modal Editor** | `content/editor-modal.js` + `editor/*` | Shadow-DOM editor, CodeMirror/native editor, commands, shortcuts, diagnostics, preview/output |
+| **Draft Support** | `shared/draft-protocol.js`, `content/post-tracker.js`, `content/sanitizer.js` | Draft record schema/transitions, post detection, preview sanitizer |
+| **Popup** | `popup/popup.js` | Standalone converter UI, settings, popup draft |
 | **Library** | `lib/markdown-servicenow.js` | Core markdown conversion logic |
 
 ### Message Flow
@@ -112,8 +145,11 @@ bash scripts/install-hooks.sh
 **Key messages:**
 - `{action: 'convertSelection'}` - Background → Content: trigger conversion of selected text
 - `{action: 'convert', text}` - Popup → Background: convert text, returns `{success, result}`
+- `{action: 'mdsn.draft.get'|'save'|'applied'|'posted'|'discarded'|'fingerprint'|'clearAll', ...}` - Content/modal/popup → Background draft repository; keys use `mdsn.drafts.v1.<origin>.<table>.<recordType>.<recordId>.<field>`
 
 ### Content Script Field Detection
+
+Discovery lives in `content/journal-discovery.js` (+ `journal-adapters.js`); `content/content.js` delegates to it.
 
 **Targeted selectors** (journal fields only):
 ```javascript
@@ -128,8 +164,26 @@ const JOURNAL_SELECTORS = [
 ];
 ```
 
+**Semantic contenteditable** — editable hosts are enhanced only with explicit journal semantics
+(`journal_input` / `work_notes` / `comments` / `activity-stream` in id/class/data-*,
+`aria-label`/`placeholder`/`name` such as “Work notes” or “Additional comments”,
+or a `[data-type="journal_input"]` ancestor). Generic `contenteditable` / `role="textbox"`
+editors are never enhanced. Hidden mirrors and excluded ancestors are skipped.
+
 **Excluded patterns** (not journal fields):
 - `description`, `short_description`, `resolution_notes`, `justification`
+
+**Drafts & post tracking:**
+- Draft records are keyed by resolved identity (`journal-context.js`); only `sys_id`/`new`
+  identities persist to background storage. `page` fallback drafts are session-only.
+- In-page Convert/Restore and modal Apply update the same record through
+  `mdsn.draft.save` / `mdsn.draft.applied`; applied output is validated with the repository
+  fingerprint (`mdsn.draft.fingerprint`).
+- `post-tracker.js` watches classic journal Post controls one-shot. On confirmed post
+  `content.js` tombstones validated applied/raw drafts (`mdsn.draft.posted`), clears
+  in-page undo/restore and refreshes the toolbar badge. Adapters with
+  `capabilities.postDetection === false` (contenteditable/unknown) never auto-clear and
+  show a two-step `Posted? Clear draft` badge action.
 
 ### Library Exports
 
@@ -196,19 +250,26 @@ All 10 alert types with their colors:
 
 ```
 tests/
-├── fixtures/markdown-samples.js    # Input samples for all markdown types
-├── mocks/chrome-api.js             # Chrome extension API mocks
+├── fixtures/
+│   ├── markdown-samples.js         # Input samples for all markdown types
+│   └── journal-fixtures.js         # DOM fixtures (classic form, workspace, contenteditable)
+├── mocks/chrome-api.js             # Stateful Chrome extension API mocks
 ├── setup/
-│   ├── vitest.setup.js             # Global test setup (DOM, Chrome)
+│   ├── vitest.setup.js             # Global test setup (fresh happy-dom Window + mock reset)
 │   ├── load-source.js              # vm.Script loader for real-source coverage
 │   └── test-helpers.js             # Shared test utilities
 └── unit/
     ├── lib/                        # Library conversion tests
-    ├── background/                 # Service worker tests
-    ├── content/                    # Content script tests
-    │   └── _setup.js              # Content DOM + loadSource helper
+    ├── background/                 # Service worker + draft repository tests
+    ├── content/                    # Content integration + journal module tests
+    │   ├── _setup.js               # Loads manifest scripts in order + draft repo listener
+    │   ├── editor-modal.test.js    # Wave 2 modal tests (direct MdSnModal)
+    │   ├── draft-post-integration.test.js # Badge/post/manual-clear wiring
+    │   └── *.test.js               # conversion-flow, preview-modal, toolbar, pickers, discovery, adapters, sanitizer...
+    ├── drafts/                     # Protocol + repository tests
+    ├── editor/                     # Commands, diagnostics, editor controller tests
     └── popup/                      # Popup UI tests
-        └── _setup.js              # Popup DOM + loadSource helper
+        └── _setup.js               # Popup DOM + loadSource helper
 ```
 
 ### Writing Tests
@@ -237,15 +298,21 @@ it('should convert X to Y', () => {
 ```javascript
 import { loadSource } from '../../setup/load-source.js';
 // For content/popup tests use the shared helpers:
-import { setupContent } from './_setup.js';  // returns { api, textarea }
+import { setupContent } from './_setup.js';  // returns { api, textarea, repo, draftHandler }
 import { setupPopup }   from './_setup.js';  // returns api (globalThis.__mdSn_popup)
 ```
 
+`setupContent()` parses `manifest.json` content_scripts and evaluates every script in manifest
+order via `loadSource`, creating the background draft repository handler before `content.js`
+initializes. Keep manifest order in sync with module dependencies.
+
 **Critical gotchas:**
 - `vi.useFakeTimers()` must be called **after** `await setupContent()` / `await setupPopup()` — both helpers use `setTimeout(r, 0)` to flush microtasks, which blocks under fake timers.
+- In content tests, cryptographic fingerprint calls (`crypto.subtle.digest`) need real event-loop turns. Either use real timers + `waitFor`, or `vi.useFakeTimers({ toFake: ['setTimeout','clearTimeout','setInterval','clearInterval'] })` and yield with `setImmediate` in async polling.
 - The lib exports to `window.markdownServicenow` (happy-dom Window), not `globalThis`. After `loadSource('lib/…')`, mirror it: `if (global.window?.markdownServicenow) globalThis.markdownServicenow = global.window.markdownServicenow;`
 - `vi.spyOn(api, 'fn')` cannot intercept direct closure calls inside an IIFE — test DOM side-effects instead (e.g. `document.querySelector('.md-sn-notification-error')`).
 - content.js IIFE guard: `window.__mdSnInitialized = false` before reloading per test (handled by `_setup.js`).
+- happy-dom's `form.remove()` can throw `DOMException`; remove forms via `form.parentNode.removeChild(form)`.
 - Each source file exposes internals via `globalThis.__mdSn_background`, `__mdSn_popup`, `__mdSn_content` debug-export footers. Do not remove these.
 
 ### Coverage Thresholds
@@ -292,33 +359,57 @@ thresholds: {
 
 ### Content Script Injection Order
 
-The library MUST load before content.js. In `manifest.json`:
+In `manifest.json`, content scripts MUST load in this order:
 ```json
-"js": ["lib/markdown-servicenow.js", "content/content.js"]
+"js": [
+  "lib/markdown-servicenow.js",
+  "shared/draft-protocol.js",
+  "editor/commands.js",
+  "editor/codemirror.bundle.js",
+  "editor/editor.js",
+  "editor/diagnostics.js",
+  "content/sanitizer.js",
+  "content/journal-adapters.js",
+  "content/journal-context.js",
+  "content/journal-discovery.js",
+  "content/journal-toolbar.js",
+  "content/post-tracker.js",
+  "content/snippet-picker.js",
+  "content/editor-modal-styles.js",
+  "content/editor-modal.js",
+  "content/content.js"
+]
 ```
+`content/content.js` is the composition root and assumes all globals above are loaded.
+`background/background.js` importScripts the converter library, `shared/draft-protocol.js`
+and `background/draft-repository.js`.
 
 ### Toolbar Positioning
 
-Toolbar is inserted OUTSIDE textarea parent to avoid ServiceNow's DOM manipulations:
-```javascript
-textareaParent.parentNode.insertBefore(toolbar, textareaParent.nextSibling);
-```
+Toolbars are injected through `MdSnJournalToolbar.inject(toolbar, adapter, { stylesText })`:
+- Classic/Workspace textareas: after the field's wrapper parent (outside ServiceNow's DOM manipulations).
+- Semantic contenteditable: outside the editable host (never inside `contenteditable`).
+- Fields in open shadow roots: wrapped in `.md-sn-toolbar-host` with an open shadow root
+  containing a `<style>` (`SHADOW_TOOLBAR_STYLES`) + toolbar.
+`markEnhanced` is only called after insertion succeeds; discovery rescans recover/re-inject
+toolbars removed by ServiceNow rerenders.
 
-### Event Triggering for ServiceNow
+### Centralized Field Writes & Events
 
-After converting textarea content, trigger these events:
-```javascript
-textarea.dispatchEvent(new Event('input', { bubbles: true }));
-textarea.dispatchEvent(new Event('change', { bubbles: true }));
-textarea.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true }));
-if (typeof textarea.onchange === 'function') textarea.onchange();
-```
+Use `writeJournalValue(target, text, { originalMarkdown })`: resolves the adapter, writes via
+`adapter.write` (native textarea setter + input/change/keyup + classic `onchange`, or
+contenteditable execCommand/DOM fallback), stores `originalMarkdown` keyed by element for
+in-page Restore, then re-reads/verifies normalized equality. For contenteditable `innerText`
+layout quirks, direct DOM `textContent` normalized equality is accepted as verification
+fallback. All Convert/Restore/modal Apply flows go through this helper.
 
-### Security & Utility Helpers (v3.0.0+)
+### Security & Utility Helpers
 
-`sanitizeHtml(html)` — strips `on*` event handlers and `javascript:` URIs from preview content before rendering. Must be called on any user-generated HTML shown in the preview modal.
+`sanitizeHtml(html)` — delegates to `MdSnSanitizer.sanitizeHtml` (inert-DOMParser DOM allowlist:
+strips scripts/event handlers/`javascript:` URLs/unsafe `<style>` blocks) for preview HTML;
+legacy regex fallback if sanitizer is not loaded.
 
-`debounce(fn, delay)` — used internally to throttle live preview rendering in the popup.
+`debounce(fn, delay)` — used internally to throttle live preview rendering / badge refresh.
 
 ### Protection System
 
@@ -355,8 +446,9 @@ Users can create custom alerts via the popup settings UI. Custom alerts are:
 
 ### Adding a New Field Selector
 
-1. Add selector to `JOURNAL_SELECTORS` in `content/content.js`
-2. Add test cases in `tests/unit/content/field-detection.test.js`
+1. Add selector to `JOURNAL_SELECTORS` in `content/journal-adapters.js` and `content/journal-discovery.js`
+2. Keep `content/content.js` delegating to discovery (no duplicate selector list)
+3. Add test cases in `tests/unit/content/field-detection.test.js` and `journal-discovery.test.js`
 
 ### Updating the Library Version
 
@@ -371,6 +463,6 @@ Users can create custom alerts via the popup settings UI. Custom alerts are:
 | `activeTab` | Access active tab for context menu |
 | `contextMenus` | Create right-click menu |
 | `clipboardWrite` | Copy converted text |
-| `storage` | Persist last popup input |
+| `storage` | Persist popup input/draft, snippets, custom alerts and local journal drafts |
 | Host: `*.service-now.com/*` | Inject content script |
 | Host: `*.servicenow.com/*` | Inject content script |

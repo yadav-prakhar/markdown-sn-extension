@@ -5,7 +5,7 @@
 
 [Outputs](#output) • [Installation](#installation) • [Usage](#usage) • [Support](#support)
 
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a> &nbsp; <a href="https://github.com/yadav-prakhar/markdown-sn-extension/releases"><img src="https://img.shields.io/badge/version-3.2.0-blue.svg" alt="Version: 3.2.0"></a> &nbsp; <a href="https://www.producthunt.com/products/markdown-to-servicenow?embed=true&amp;utm_source=badge-featured&amp;utm_medium=badge&amp;utm_campaign=badge-markdown-to-servicenow" target="_blank" rel="noopener noreferrer"><img alt="Markdown to ServiceNow - Write Markdown in ServiceNow journal fields | Product Hunt" width="100" height="34" src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1051297&amp;theme=light&amp;t=1765978521182"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a> &nbsp; <a href="https://github.com/yadav-prakhar/markdown-sn-extension/releases"><img src="https://img.shields.io/badge/version-3.3.0-blue.svg" alt="Version: 3.3.0"></a> &nbsp; <a href="https://www.producthunt.com/products/markdown-to-servicenow?embed=true&amp;utm_source=badge-featured&amp;utm_medium=badge&amp;utm_campaign=badge-markdown-to-servicenow" target="_blank" rel="noopener noreferrer"><img alt="Markdown to ServiceNow - Write Markdown in ServiceNow journal fields | Product Hunt" width="100" height="34" src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1051297&amp;theme=light&amp;t=1765978521182"></a>
 </div>
 
 Convert Markdown to ServiceNow journal field format directly in your browser. Write in Markdown, convert with one click, and paste into ServiceNow.
@@ -13,12 +13,16 @@ Convert Markdown to ServiceNow journal field format directly in your browser. Wr
 
 ## Features
 
-- **📝 Popup Converter** — Click the extension icon, paste markdown, get ServiceNow-ready output
+- **📝 Popup Converter** — Click the extension icon, paste markdown, get ServiceNow-ready output; popup draft persists and migrates legacy input
 - **🖱️ Context Menu** — Right-click selected text to convert in place
-- **⚡ ServiceNow Integration** — Adds a toolbar directly on journal fields with convert, live preview, alert picker, and undo
+- **⚡ ServiceNow Integration** — Adds a toolbar directly on journal fields with convert, preview/editor, alert picker, snippets, restore and cheatsheet
+- **🧩 Modal Editor** — Formatting toolbar, CodeMirror 6 with native fallback, keyboard shortcuts, Preview + ServiceNow Output views, diagnostics, snippet search/favorites
+- **💾 Journal Drafts** — Per-record/field local drafts with autosave, restore/conflict handling, apply tracking and a toolbar draft badge
+- **✅ Post Detection** — Clearing/posting a classic activity entry cleans up the applied draft; contenteditable/unknown fields offer a manual “Posted? Clear draft” confirmation
+- **🧱 Contenteditable & Workspace** — Semantic contenteditable journal editors are discovered alongside classic and Workspace textareas, including open shadow DOM
 - **⌨️ Keyboard Shortcut** — `Cmd+Shift+M` (Mac) / `Ctrl+Shift+M` (Windows/Linux)
 - **🎨 Custom Alerts** — Create personalized alert types with custom colors and emojis
-- **🔒 Privacy-First** — All processing happens locally, no data sent to servers
+- **🔒 Privacy-First** — Conversion and draft storage happen locally, no data sent to servers (draft storage is never synced remotely)
 
 ### Output
 
@@ -63,9 +67,10 @@ Convert Markdown to ServiceNow journal field format directly in your browser. Wr
 
 ### On ServiceNow
 
-1. Look for the &nbsp; <img src="./icons/Icon.svg" alt="Markdown ServiceNow extension icon" width="23"> &nbsp; button near journal/comment fields
-2. Write markdown in the field
-3. Click the button to convert in-place
+1. Look for the &nbsp; <img src="./icons/Icon.svg" alt="Markdown ServiceNow extension icon" width="23"> &nbsp; toolbar near journal/comment fields
+2. Write markdown in the field and click Convert (↩️ restores the original Markdown), or open the 👁 editor modal for toolbar formatting, live preview, exact ServiceNow output and diagnostics
+3. Use 🔖 alerts, 📋 snippets and `?` cheatsheet to insert Markdown at the cursor
+4. The toolbar **Draft** badge reopens an autosaved draft; when a classic Post clears the field the applied draft is cleaned up automatically, while contenteditable/unknown fields show **Posted? Clear draft** for manual confirmation
 
 | <img width="500" alt="convert through button" src="https://github.com/user-attachments/assets/ff1b108b-efe0-43bd-bf84-0f8c3c3eeaff" /> |
 | -- |
@@ -131,16 +136,19 @@ Share your custom alerts with others:
 ```
 markdown-sn-extension/
 ├── manifest.json        # Chrome Extension manifest (V3)
-├── popup/               # Popup UI
-├── background/          # Service worker (context menu)
-├── content/             # Content script for ServiceNow pages
+├── popup/               # Popup UI (converter, settings, drafts)
+├── background/          # Service worker (context menu, draft repository)
+├── content/             # Content script composition root, toolbars, modal, adapters, discovery, sanitizer, post tracker
+├── editor/              # Modal editor controller, commands, diagnostics, CodeMirror 6 bundle
+├── shared/              # Draft protocol (keys/records/transitions)
 ├── lib/                 # Bundled markdown-servicenow library
-└── icons/               # Extension icons
+├── icons/               # Extension icons
+└── tests/               # Vitest unit/integration tests (real-source vm loader)
 ```
 
 ## Privacy
 
-This extension processes all data locally in your browser. No data is collected, stored, or transmitted to external servers. See our [Privacy Policy](./PRIVACY_POLICY.md) for details.
+This extension processes all data locally in your browser. Conversion never leaves your browser; journal drafts are stored locally in Chrome storage (`mdsn.drafts.v1.*`) with no remote sync, and low-confidence page drafts stay in tab session storage. Remote images embedded in Markdown may be requested by the preview tab from the URL you supplied. See our [Privacy Policy](./PRIVACY_POLICY.md) for details.
 
 ## Contributing
 
@@ -157,6 +165,20 @@ Contributions are welcome! Please feel free to submit a Pull Request.
 ```bash
 # Clone the repository
 git clone https://github.com/yadav-prakhar/markdown-sn-extension.git
+
+# Install dev dependencies (tests + editor bundle build)
+npm install
+
+# Run tests / coverage
+npm test
+npm run test:coverage
+
+# Rebuild the CodeMirror bundle after editing editor/src
+npm run build:editor
+npm run check:editor
+
+# Build the Chrome Web Store zip (markdown-to-servicenow-v<version>.zip)
+npm run package
 
 # Load in Chrome
 # 1. Go to chrome://extensions/
