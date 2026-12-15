@@ -1,8 +1,95 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { setupContent } from './_setup.js';
+import { getChromeStorageData } from '../../mocks/chrome-api.js';
 
-describe('Content Script - Preview Modal', () => {
-  let api, textarea;
+function tick(ms = 5) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function waitFor(check, timeout = 2000) {
+  const start = Date.now();
+  let lastError = null;
+  while (Date.now() - start < timeout) {
+    try {
+      const result = await check();
+      if (result) return result;
+    } catch (error) {
+      lastError = error;
+    }
+    await tick();
+  }
+  if (lastError) throw lastError;
+  throw new Error('waitFor timed out');
+}
+
+function getHost() {
+  return document.querySelector('.md-sn-modal-host');
+}
+
+function getShadow() {
+  const host = getHost();
+  return host ? host.shadowRoot : null;
+}
+
+function q(selector) {
+  const shadow = getShadow();
+  return shadow ? shadow.querySelector(selector) : null;
+}
+
+function keydown(target, init) {
+  const event = new window.KeyboardEvent('keydown', {
+    bubbles: true,
+    composed: true,
+    cancelable: true,
+    ...init
+  });
+  target.dispatchEvent(event);
+  return event;
+}
+
+describe('Content Script - Preview/Editor Modal integration', () => {
+  let api, textarea, repo;
+
+  function makePersistedTextarea(options = {}) {
+    const form = document.createElement('form');
+    form.id = (options.table || 'incident') + '.do';
+    const hidden = document.createElement('input');
+    hidden.type = 'hidden';
+    hidden.name = 'sys_id';
+    hidden.value = options.sysId || 'abc123';
+    form.appendChild(hidden);
+    const grandparent = document.createElement('div');
+    const parent = document.createElement('div');
+    const ta = document.createElement('textarea');
+    ta.id = 'activity-stream-textarea';
+    ta.setAttribute('data-stream-text-input', 'work_notes');
+    ta.value = options.value || '';
+    parent.appendChild(ta);
+    grandparent.appendChild(parent);
+    form.appendChild(grandparent);
+    document.body.appendChild(form);
+    api.enhanceJournalFields();
+    const entry = api.getEnhancedEntry(ta);
+    return { form, grandparent, parent, textarea: ta, toolbar: entry && entry.toolbar, entry };
+  }
+
+  function identityKey(ta) {
+    const adapter = api.getAdapter(ta);
+    const identity = MdSnJournalContext.resolveIdentity(adapter);
+    return MdSnDraftProtocol.makeKey(identity);
+  }
+
+  async function cleanupModal() {
+    try {
+      if (globalThis.MdSnModal && MdSnModal.isOpen()) {
+        await MdSnModal.close();
+      }
+    } catch (_) { /* ignore */ }
+    document.querySelectorAll(
+      '.md-sn-modal-host, .md-sn-alert-host, .md-sn-snippets-host, .md-sn-cheatsheet-host, .md-sn-notification'
+    ).forEach(el => el.remove());
+    if (typeof window !== 'undefined') delete window.__mdSnModalOpen;
+  }
 
   beforeEach(async () => {
     Object.defineProperty(navigator, 'clipboard', {
@@ -10,283 +97,292 @@ describe('Content Script - Preview Modal', () => {
       writable: true,
       configurable: true
     });
-    ({ api, textarea } = await setupContent());
+    ({ api, textarea, repo } = await setupContent());
     textarea.value = '# Hello';
   });
 
-  afterEach(() => {
-    document.querySelectorAll('.md-sn-modal-host').forEach(el => el.remove());
-    if (typeof window !== 'undefined') window.__mdSnModalOpen = false;
+  afterEach(async () => {
+    await cleanupModal();
   });
 
   // ==================== Modal lifecycle ====================
 
   describe('modal lifecycle', () => {
-    it('appends a .md-sn-modal-host element to document.body', () => {
-      api.openPreviewModal(textarea, null);
-      const host = document.querySelector('.md-sn-modal-host');
+    it('appends a .md-sn-modal-host element to document.body', async () => {
+      const handle = api.openPreviewModal(textarea, null);
+      expect(handle).toBeTruthy();
+      const host = getHost();
       expect(host).not.toBeNull();
       expect(document.body.contains(host)).toBe(true);
-    });
-
-    it('sets window.__mdSnModalOpen to truthy after opening', () => {
-      api.openPreviewModal(textarea, null);
       expect(window.__mdSnModalOpen).toBeTruthy();
+      await handle;
     });
 
-    it('is a no-op when a modal is already open (no second host appended)', () => {
-      api.openPreviewModal(textarea, null);
-      api.openPreviewModal(textarea, null);
-      const hosts = document.querySelectorAll('.md-sn-modal-host');
-      expect(hosts.length).toBe(1);
+    it('is a no-op when a modal is already open (no second host appended)', async () => {
+      const first = api.openPreviewModal(textarea, null);
+      const second = api.openPreviewModal(textarea, null);
+      expect(second).toBeNull();
+      expect(document.querySelectorAll('.md-sn-modal-host').length).toBe(1);
+      await first;
+    });
+
+    it('opens from the toolbar preview button', async () => {
+      const toolbar = api.getEnhancedEntry(textarea).toolbar;
+      toolbar.querySelector('.md-sn-preview-btn').click();
+      expect(getHost()).not.toBeNull();
+    });
+
+    it('reports error for unavailable field/adapter', () => {
+      api.openPreviewModal(null, null);
+      expect(getHost()).toBeNull();
+      expect(document.querySelector('.md-sn-notification-error').textContent).toContain('unavailable');
     });
   });
 
   // ==================== Shadow DOM structure ====================
 
   describe('shadow DOM structure', () => {
-    it('creates a shadow root on the host element', () => {
-      api.openPreviewModal(textarea, null);
-      const host = document.querySelector('.md-sn-modal-host');
+    it('creates a shadow root with overlay, toolbar, panels and footer buttons', async () => {
+      const handle = api.openPreviewModal(textarea, null);
+      const host = getHost();
       expect(host.shadowRoot).not.toBeNull();
-    });
-
-    it('renders an overlay element inside the shadow root', () => {
-      api.openPreviewModal(textarea, null);
-      const host = document.querySelector('.md-sn-modal-host');
       const shadow = host.shadowRoot;
-      // happy-dom may have partial shadow support; skip gracefully if not available
-      if (!shadow) return;
-      const overlay = shadow.querySelector('.overlay');
-      expect(overlay).not.toBeNull();
+      expect(shadow.querySelector('.overlay')).not.toBeNull();
+      expect(shadow.querySelector('.container')).not.toBeNull();
+      expect(shadow.querySelector('.editor-toolbar')).not.toBeNull();
+      expect(shadow.querySelector('.preview-content')).not.toBeNull();
+      expect(shadow.querySelector('.output-content')).not.toBeNull();
+      expect(shadow.querySelector('.btn-apply')).not.toBeNull();
+      expect(shadow.querySelector('.btn-cancel')).not.toBeNull();
+      expect(shadow.querySelector('.close-btn')).not.toBeNull();
+      await handle;
     });
 
-    it('renders the preview-content div inside the shadow root', () => {
-      api.openPreviewModal(textarea, null);
-      const host = document.querySelector('.md-sn-modal-host');
-      const shadow = host.shadowRoot;
-      if (!shadow) return;
-      const previewContent = shadow.querySelector('.preview-content');
-      expect(previewContent).not.toBeNull();
-    });
-  });
-
-  // ==================== Rendered content ====================
-
-  describe('rendered content', () => {
-    it('renders converted HTML (not raw markdown) in preview-content', async () => {
+    it('renders initial field value in the editor and converted preview', async () => {
       textarea.value = '# Hello World';
-      api.openPreviewModal(textarea, null);
-      // Allow debounced renderPreview to fire
-      await new Promise(r => setTimeout(r, 200));
-      const host = document.querySelector('.md-sn-modal-host');
-      const shadow = host.shadowRoot;
-      if (!shadow) return;
-      const previewContent = shadow.querySelector('.preview-content');
-      // Should contain an h1 tag (converted from "# Hello World"), not the raw "#" syntax
-      expect(previewContent.innerHTML).not.toBe('');
-      expect(previewContent.innerHTML).not.toContain('# Hello World');
+      const handle = await api.openPreviewModal(textarea, null);
+      expect(handle.editor.getValue()).toBe('# Hello World');
+      await waitFor(() => {
+        const preview = q('.preview-content');
+        return preview && preview.innerHTML !== '' && !preview.innerHTML.includes('# Hello World');
+      });
+      expect(q('.preview-content').innerHTML).toContain('Hello World');
     });
 
-    it('left panel textarea mirrors the original textarea value', () => {
-      textarea.value = 'some markdown text';
-      api.openPreviewModal(textarea, null);
-      const host = document.querySelector('.md-sn-modal-host');
-      const shadow = host.shadowRoot;
-      if (!shadow) return;
-      const leftTextarea = shadow.querySelector('.left-panel textarea');
-      expect(leftTextarea).not.toBeNull();
-      expect(leftTextarea.value).toBe('some markdown text');
+    it('keeps a ServiceNow Output view tab with converted output', async () => {
+      textarea.value = '**bold** text';
+      const handle = await api.openPreviewModal(textarea, null);
+      const outputTab = q('.view-tab[data-view="output"]');
+      expect(outputTab).not.toBeNull();
+      outputTab.click();
+      await waitFor(() => !q('.output-content').hidden);
+      expect(q('.output-content').textContent).toContain('<strong>bold</strong>');
+      expect(handle.getState().activeView).toBe('output');
     });
   });
 
-  // ==================== Escape key closes modal ====================
+  // ==================== Close paths ====================
 
-  describe('Escape key closes modal', () => {
-    it('removes the modal host from DOM on Escape keydown', () => {
-      api.openPreviewModal(textarea, null);
-      expect(document.querySelector('.md-sn-modal-host')).not.toBeNull();
-
-      const escEvent = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true });
-      document.dispatchEvent(escEvent);
-
-      expect(document.querySelector('.md-sn-modal-host')).toBeNull();
+  describe('closing the modal', () => {
+    it('clicking the close button removes the modal host and clears the guard', async () => {
+      const handle = await api.openPreviewModal(textarea, null);
+      expect(getHost()).not.toBeNull();
+      q('.close-btn').click();
+      await waitFor(() => !getHost());
+      expect(window.__mdSnModalOpen).toBeFalsy();
+      expect(handle.getState().closed).toBe(true);
     });
 
-    it('clears window.__mdSnModalOpen after Escape closes modal', () => {
-      api.openPreviewModal(textarea, null);
-      expect(window.__mdSnModalOpen).toBeTruthy();
+    it('clicking the cancel/Close button removes the modal host', async () => {
+      await api.openPreviewModal(textarea, null);
+      q('.btn-cancel').click();
+      await waitFor(() => !getHost());
+    });
 
-      const escEvent = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true });
-      document.dispatchEvent(escEvent);
-
+    it('Escape key closes the modal', async () => {
+      await api.openPreviewModal(textarea, null);
+      expect(getHost()).not.toBeNull();
+      keydown(document, { key: 'Escape' });
+      await waitFor(() => !getHost());
       expect(window.__mdSnModalOpen).toBeFalsy();
     });
-  });
 
-  // ==================== Close button ====================
-
-  describe('close button', () => {
-    it('clicking the close button removes the modal host', () => {
-      api.openPreviewModal(textarea, null);
-      const host = document.querySelector('.md-sn-modal-host');
-      const shadow = host.shadowRoot;
-      if (!shadow) {
-        // If shadow DOM not supported, just verify host exists and skip
-        expect(host).not.toBeNull();
-        return;
-      }
-      const closeBtn = shadow.querySelector('.close-btn');
-      expect(closeBtn).not.toBeNull();
-      closeBtn.click();
-      expect(document.querySelector('.md-sn-modal-host')).toBeNull();
+    it('clicking the overlay closes the modal', async () => {
+      await api.openPreviewModal(textarea, null);
+      const overlay = q('.overlay');
+      overlay.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      await waitFor(() => !getHost());
     });
 
-    it('clicking the cancel button removes the modal host', () => {
-      api.openPreviewModal(textarea, null);
-      const host = document.querySelector('.md-sn-modal-host');
-      const shadow = host.shadowRoot;
-      if (!shadow) return;
-      const cancelBtn = shadow.querySelector('.btn-cancel');
-      expect(cancelBtn).not.toBeNull();
-      cancelBtn.click();
-      expect(document.querySelector('.md-sn-modal-host')).toBeNull();
-    });
-  });
+    it('closing keeps the saved draft and refreshes badge', async () => {
+      const { form, textarea: ta, toolbar } = makePersistedTextarea({ value: '# Keep Draft' });
+      const key = identityKey(ta);
+      const handle = await api.openPreviewModal(ta, toolbar);
+      handle.editor.setValue('# Edited Draft');
+      const record = await waitFor(async () => {
+        const got = await repo.get(key);
+        return got.record && got.record.content === '# Edited Draft' ? got.record : null;
+      });
+      expect(record.state).toBe('draft');
 
-  // ==================== Overlay click closes modal ====================
-
-  describe('overlay click', () => {
-    it('clicking directly on the overlay closes the modal', () => {
-      api.openPreviewModal(textarea, null);
-      const host = document.querySelector('.md-sn-modal-host');
-      const shadow = host.shadowRoot;
-      // Skip gracefully if Shadow DOM querySelector not supported
-      if (!shadow) return;
-      const overlay = shadow.querySelector('.overlay');
-      if (!overlay) return;
-      // Simulate click directly on overlay (not on child container)
-      const clickEvent = new MouseEvent('click', { bubbles: true });
-      Object.defineProperty(clickEvent, 'target', { value: overlay, configurable: true });
-      overlay.dispatchEvent(clickEvent);
-      // Modal should be removed
-      expect(document.querySelector('.md-sn-modal-host')).toBeNull();
+      q('.close-btn').click();
+      await waitFor(() => !getHost());
+      const after = await repo.get(key);
+      expect(after.record.state).toBe('draft');
+      expect(after.record.content).toBe('# Edited Draft');
+      await waitFor(() => {
+        const badge = toolbar.querySelector('.md-sn-draft-badge');
+        return badge.style.display !== 'none' && badge.textContent === 'Draft';
+      });
+      if (form.parentNode) form.parentNode.removeChild(form);
     });
   });
 
-  // ==================== Save as snippet flow ====================
+  // ==================== Save snippet flow ====================
 
   describe('save as snippet flow', () => {
-    it('clicking Save MD Snippet shows the name-prompt panel', () => {
-      api.openPreviewModal(textarea, null);
-      const host = document.querySelector('.md-sn-modal-host');
-      const shadow = host.shadowRoot;
-      if (!shadow) return;
-      const saveMdBtn = shadow.querySelector('.btn-save-snippet');
+    it('Save MD Snippet shows the name prompt, validates, and saves via storage', async () => {
+      await api.openPreviewModal(textarea, null);
+      const saveMdBtn = q('.btn-save-snippet[data-snippet-kind="markdown"]');
       expect(saveMdBtn).not.toBeNull();
       saveMdBtn.click();
-      const namePrompt = shadow.querySelector('.snippet-name-prompt');
-      expect(namePrompt).not.toBeNull();
+      const namePrompt = q('.snippet-name-prompt');
       expect(namePrompt.style.display).toBe('flex');
-    });
 
-    it('confirming snippet save calls chrome.storage.local.set with snippets array', () => {
-      api.openPreviewModal(textarea, null);
-      const host = document.querySelector('.md-sn-modal-host');
-      const shadow = host.shadowRoot;
-      if (!shadow) return;
-      // Open the name prompt
-      const saveMdBtn = shadow.querySelector('.btn-save-snippet');
-      saveMdBtn.click();
-      // Fill in a name
-      const nameInput = shadow.querySelector('.snippet-name-prompt input');
-      nameInput.value = 'My Test Snippet';
-      // Click confirm
-      const confirmBtn = shadow.querySelector('.snippet-name-prompt .confirm-btn');
-      confirmBtn.click();
-      // chrome.storage.local.get is called first, then set is called in callback
-      expect(chrome.storage.local.get).toHaveBeenCalled();
-    });
+      const nameInput = q('.snippet-name-prompt input');
+      nameInput.value = '';
+      q('.snippet-name-prompt .confirm-btn').click();
+      expect(nameInput.classList.contains('error')).toBe(true);
 
-    it('dismiss button hides the name-prompt panel', () => {
-      api.openPreviewModal(textarea, null);
-      const host = document.querySelector('.md-sn-modal-host');
-      const shadow = host.shadowRoot;
-      if (!shadow) return;
-      const saveMdBtn = shadow.querySelector('.btn-save-snippet');
-      saveMdBtn.click();
-      const namePrompt = shadow.querySelector('.snippet-name-prompt');
-      expect(namePrompt.style.display).toBe('flex');
-      const dismissBtn = shadow.querySelector('.snippet-name-prompt .dismiss-btn');
-      dismissBtn.click();
+      nameInput.value = 'My Snippet';
+      q('.snippet-name-prompt .confirm-btn').click();
+      await waitFor(() => {
+        const snippets = getChromeStorageData().get('snippets');
+        return Array.isArray(snippets) && snippets.some(s => s.name === 'My Snippet');
+      });
+      const snippets = getChromeStorageData().get('snippets');
+      expect(snippets[snippets.length - 1].content).toBe('# Hello');
       expect(namePrompt.style.display).toBe('none');
     });
 
-    it('confirming with empty name adds error class to input', () => {
-      api.openPreviewModal(textarea, null);
-      const host = document.querySelector('.md-sn-modal-host');
-      const shadow = host.shadowRoot;
-      if (!shadow) return;
-      const saveMdBtn = shadow.querySelector('.btn-save-snippet');
-      saveMdBtn.click();
-      // Leave name empty and click confirm
-      const nameInput = shadow.querySelector('.snippet-name-prompt input');
-      nameInput.value = '';
-      const confirmBtn = shadow.querySelector('.snippet-name-prompt .confirm-btn');
-      confirmBtn.click();
-      expect(nameInput.classList.contains('error')).toBe(true);
+    it('dismiss button hides the name-prompt panel', async () => {
+      await api.openPreviewModal(textarea, null);
+      q('.btn-save-snippet[data-snippet-kind="markdown"]').click();
+      const namePrompt = q('.snippet-name-prompt');
+      expect(namePrompt.style.display).toBe('flex');
+      q('.snippet-name-prompt .dismiss-btn').click();
+      expect(namePrompt.style.display).toBe('none');
     });
 
-    it('storage.local.set is called with snippets containing the new snippet after confirm', () => {
-      api.openPreviewModal(textarea, null);
-      const host = document.querySelector('.md-sn-modal-host');
-      const shadow = host.shadowRoot;
-      if (!shadow) return;
-      const saveMdBtn = shadow.querySelector('.btn-save-snippet');
-      saveMdBtn.click();
-      const nameInput = shadow.querySelector('.snippet-name-prompt input');
-      nameInput.value = 'My Snippet';
-      const confirmBtn = shadow.querySelector('.snippet-name-prompt .confirm-btn');
-      confirmBtn.click();
-      // The mock chrome.storage.local.get calls callback with {} immediately,
-      // so set should be called synchronously in this mock
-      expect(chrome.storage.local.set).toHaveBeenCalledWith(
-        expect.objectContaining({ snippets: expect.any(Array) }),
-        expect.any(Function)
-      );
-      const setCall = chrome.storage.local.set.mock.calls[0];
-      const snippets = setCall[0].snippets;
-      expect(snippets.length).toBeGreaterThan(0);
-      expect(snippets[snippets.length - 1].name).toBe('My Snippet');
+    it('Save Converted Snippet saves converted output and handles snapshot without storage', async () => {
+      await api.openPreviewModal(textarea, null);
+      q('.btn-save-snippet[data-snippet-kind="converted"]').click();
+      const nameInput = q('.snippet-name-prompt input');
+      nameInput.value = 'Converted Snippet';
+      q('.snippet-name-prompt .confirm-btn').click();
+      await waitFor(() => {
+        const snippets = getChromeStorageData().get('snippets');
+        return Array.isArray(snippets) && snippets.some(s => s.name === 'Converted Snippet');
+      });
+      const snippets = getChromeStorageData().get('snippets');
+      expect(snippets[snippets.length - 1].content).toContain('<h1>');
     });
   });
 
-  // ==================== Apply button ====================
+  // ==================== Apply button / wiring ====================
 
   describe('apply button', () => {
-    it('clicking Apply converts left panel content and writes to the original textarea', () => {
-      textarea.value = '# Apply Test';
-      api.openPreviewModal(textarea, null);
-      const host = document.querySelector('.md-sn-modal-host');
-      const shadow = host.shadowRoot;
-      if (!shadow) return;
-      const applyBtn = shadow.querySelector('.btn-apply');
+    it('writes converted output to field, shows Restore, persists applied draft and refreshes badge', async () => {
+      const { form, textarea: ta, toolbar, entry } = makePersistedTextarea({ value: '# Initial Field' });
+      const key = identityKey(ta);
+      const handle = await api.openPreviewModal(ta, toolbar);
+      // Make an edit so the modal autosaves a draft record (which Apply marks applied)
+      handle.editor.setValue('# Apply Test');
+
+      const applyBtn = q('.btn-apply');
       expect(applyBtn).not.toBeNull();
       applyBtn.click();
-      // After apply, textarea.value should be converted HTML, not raw markdown
-      expect(textarea.value).not.toBe('# Apply Test');
-      expect(textarea.value.length).toBeGreaterThan(0);
+
+      await waitFor(() => !getHost());
+      expect(ta.value).not.toBe('# Apply Test');
+      expect(ta.value.length).toBeGreaterThan(0);
+      expect(toolbar.querySelector('.md-sn-restore-btn').style.display).toBe('inline-flex');
+
+      const record = await waitFor(async () => {
+        const got = await repo.get(key);
+        return got.record && got.record.state === 'applied' ? got.record : null;
+      });
+      expect(record.content).toBe('# Apply Test');
+      expect(record.lastApplied.outputHash).toBe(await repo.fingerprint(ta.value));
+      expect(entry.lastAppliedRecord).not.toBeNull();
+      expect(handle.getState().closed).toBe(true);
+
+      await waitFor(() => {
+        const badge = toolbar.querySelector('.md-sn-draft-badge');
+        return badge.style.display !== 'none' && badge.textContent === 'Draft';
+      });
+      if (form.parentNode) form.parentNode.removeChild(form);
     });
 
-    it('clicking Apply closes the modal', () => {
-      textarea.value = '# Apply Test';
-      api.openPreviewModal(textarea, null);
-      const host = document.querySelector('.md-sn-modal-host');
-      const shadow = host.shadowRoot;
-      if (!shadow) return;
-      const applyBtn = shadow.querySelector('.btn-apply');
-      applyBtn.click();
-      expect(document.querySelector('.md-sn-modal-host')).toBeNull();
+    it('applies to page-fallback fields without persisting a draft', async () => {
+      const toolbar = api.getEnhancedEntry(textarea).toolbar;
+      const handle = await api.openPreviewModal(textarea, toolbar);
+      q('.btn-apply').click();
+      await waitFor(() => !getHost());
+      expect(textarea.value).not.toBe('# Hello');
+      expect(textarea.value.length).toBeGreaterThan(0);
+      expect(toolbar.querySelector('.md-sn-restore-btn').style.display).toBe('inline-flex');
+      expect(handle.getState().closed).toBe(true);
+      expect(toolbar.querySelector('.md-sn-draft-badge').style.display).toBe('none');
+    });
+
+    it('keeps the modal open and shows an error banner when field write fails', async () => {
+      const { form, textarea: ta, toolbar, entry } = makePersistedTextarea({ value: '# Fail Apply' });
+      const originalWrite = entry.adapter.write;
+      entry.adapter.write = () => ({ ok: false, error: 'boom write' });
+      try {
+        await api.openPreviewModal(ta, toolbar);
+        q('.btn-apply').click();
+        await waitFor(() => !q('.apply-error-banner').hidden);
+        expect(q('.apply-error-banner').textContent).toContain('boom write');
+        expect(getHost()).not.toBeNull();
+        expect(ta.value).toBe('# Fail Apply');
+        expect(toolbar.querySelector('.md-sn-restore-btn').style.display).toBe('none');
+      } finally {
+        entry.adapter.write = originalWrite;
+        if (form.parentNode) form.parentNode.removeChild(form);
+      }
+    });
+
+    it('discard from restored draft banner tombstones record and hides badge', async () => {
+      const { form, textarea: ta, toolbar } = makePersistedTextarea({ value: '# Saved Draft' });
+      const key = identityKey(ta);
+      const adapter = api.getAdapter(ta);
+      const identity = MdSnJournalContext.resolveIdentity(adapter);
+      const seed = MdSnDraftProtocol.createRecord(identity, { content: '# Saved Draft', writerId: 'seed' });
+      await repo.save(key, seed);
+
+      await api.openPreviewModal(ta, toolbar);
+      await waitFor(() => !q('.draft-restore-banner').hidden);
+      q('.btn-discard-draft').click();
+      q('.btn-confirm-discard').click();
+      await waitFor(() => !getHost());
+
+      const after = await repo.get(key);
+      expect(after.record.state).toBe('discarded');
+      await waitFor(() => toolbar.querySelector('.md-sn-draft-badge').style.display === 'none');
+      expect(ta.value).toBe('# Saved Draft');
+      if (form.parentNode) form.parentNode.removeChild(form);
+    });
+
+    it('toolbar preview button applies field through modal end-to-end', async () => {
+      const { form, textarea: ta, toolbar } = makePersistedTextarea({ value: '**Toolbar** apply' });
+      toolbar.querySelector('.md-sn-preview-btn').click();
+      await waitFor(() => getHost());
+      q('.btn-apply').click();
+      await waitFor(() => !getHost());
+      expect(ta.value).toContain('<strong>Toolbar</strong>');
+      if (form.parentNode) form.parentNode.removeChild(form);
     });
   });
 });

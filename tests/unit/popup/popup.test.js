@@ -243,45 +243,44 @@ describe('Popup UI', () => {
   // ── Storage Persistence ───────────────────────────────────────────────────
 
   describe('Storage Persistence', () => {
-    it('should load saved input on popup open', () => {
-      const mockGet = vi.fn((keys, callback) => {
-        callback({ lastInput: '# Saved content' });
-      });
-      chrome.storage.local.get = mockGet;
-
-      mockGet(['lastInput'], (result) => {
-        if (result.lastInput) {
-          inputEl.value = result.lastInput;
-          api.convert();
+    it('should load saved input from the popup draft record', async () => {
+      await chrome.storage.local.set({
+        'mdsn.popupDraft.v1': {
+          schemaVersion: 1,
+          content: '# Saved content',
+          updatedAt: 1700000000000
         }
       });
+
+      const savedDraft = await api.loadPopupDraft();
+      inputEl.value = savedDraft;
+      api.convert();
 
       expect(inputEl.value).toBe('# Saved content');
       expect(outputEl.value).not.toBe('');
     });
 
-    it('should save input on window blur', () => {
+    it('should save input under the new draft key on window blur', async () => {
       inputEl.value = '# Content to save';
-      const mockSet = vi.fn();
-      chrome.storage.local.set = mockSet;
+      window.dispatchEvent(new window.Event('blur'));
+      await new Promise(r => setTimeout(r, 0));
 
-      if (inputEl.value) {
-        chrome.storage.local.set({ lastInput: inputEl.value });
-      }
-
-      expect(mockSet).toHaveBeenCalledWith({ lastInput: '# Content to save' });
+      const result = await chrome.storage.local.get(['mdsn.popupDraft.v1']);
+      expect(result['mdsn.popupDraft.v1']).toMatchObject({
+        schemaVersion: 1,
+        content: '# Content to save',
+        updatedAt: expect.any(Number)
+      });
+      expect(result.lastInput).toBeUndefined();
     });
 
-    it('should not save if input is empty', () => {
+    it('should not persist a draft if input is empty', async () => {
       inputEl.value = '';
-      const mockSet = vi.fn();
-      chrome.storage.local.set = mockSet;
+      await api.savePopupDraft('');
 
-      if (inputEl.value) {
-        chrome.storage.local.set({ lastInput: inputEl.value });
-      }
-
-      expect(mockSet).not.toHaveBeenCalled();
+      const result = await chrome.storage.local.get(['mdsn.popupDraft.v1', 'lastInput']);
+      expect(result['mdsn.popupDraft.v1']).toBeUndefined();
+      expect(result.lastInput).toBeUndefined();
     });
   });
 
