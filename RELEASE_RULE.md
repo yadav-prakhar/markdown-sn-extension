@@ -9,7 +9,7 @@
 All three must be bumped in sync.
 
 ## Release Trigger
-**Manual** — no CI release workflow exists. Full release steps in order:
+**Manual** (preferred for full release notes + tested zip) — `main` push also triggers `.github/workflows/build-extension.yml` when the manifest version differs from the latest tag; push the tag before `main` to keep the manual path authoritative. Full release steps in order:
 1. Bump version in all version source files
 2. Run tests locally (`npm test`)
 3. Commit: `chore(release): bump version to X.Y.Z`
@@ -45,12 +45,13 @@ GitHub Release body should mirror the CHANGELOG entry, formatted for markdown wi
 The Chrome Web Store "What's New" note (added to the description) should be a short bullet summary — same style as the existing `WHAT'S NEW` section in the description (see below).
 
 ## CI Workflow Files
-None — no `.github/workflows/` directory exists.
+`.github/workflows/build-extension.yml` runs on push to `main`: if `manifest.json` version differs from the latest git tag, it builds the zip via `npm run package` and creates a GitHub Release + tag named `X.Y.Z` (no `v` prefix).
+
+⚠️ Because the workflow auto-releases on `main` pushes, **push the version tag before pushing `main`** when doing a manual release (the workflow's version check then sees the tag already matches and skips), or let the workflow own the release. Do not push `main` first and then run `gh release create` manually — you can end up with two releases.
 
 ## First-Time Setup Gaps
-- No GitHub Actions release workflow. Releases are fully manual.
-- Git tags exist and are used (latest: `3.1.0` — no "v" prefix convention).
-- No build artifacts to gitignore (extension ships source files directly).
+- Git tags exist and are used (latest: `3.2.0` — no "v" prefix convention).
+- No build artifacts to gitignore (extension ships source files directly, plus the committed `editor/codemirror.bundle.js`).
 
 ---
 
