@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Toolbars gain a draft badge (`Draft` / `Posted? Clear draft`) alongside Convert, Preview, Alert, Snippets, Restore and Cheatsheet buttons
 - Pretty-printing / exact output verified through the modal output view; popup draft storage separated from journal drafts
 
+### Fixed
+
+- **Editor Undo / Redo** — the CodeMirror editor now registers its history extension, so Mod+Z, Mod+Shift+Z and the toolbar Undo/Redo buttons work in the modal editor (previously no-ops until the native textarea fallback)
+
 ### Security
 
 - Preview rendering sanitizes converted HTML through the DOM allowlist sanitizer (scripts, event handlers and `javascript:` URLs removed; unsafe `<style>` blocks dropped)
