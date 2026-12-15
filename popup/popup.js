@@ -37,13 +37,46 @@ let customAlerts = {};
 let builtInAlerts = {};
 let snippets = [];
 
+// Popup draft persistence
+const POPUP_DRAFT_KEY = 'mdsn.popupDraft.v1';
+const LEGACY_LAST_INPUT_KEY = 'lastInput';
+const POPUP_DRAFT_SCHEMA_VERSION = 1;
+const POPUP_DRAFT_DEBOUNCE_MS = 300;
+let popupDraftEpoch = 0;
+let debouncedSaveDraft = null;
+
 // Debounce helper
 function debounce(fn, delay) {
-  let timeoutId;
-  return (...args) => {
-    clearTimeout(timeoutId);
-    timeoutId = setTimeout(() => fn(...args), delay);
+  let timeoutId = null;
+  let lastArgs = null;
+
+  const invoke = () => {
+    timeoutId = null;
+    const args = lastArgs;
+    lastArgs = null;
+    fn(...(args || []));
   };
+
+  const debounced = (...args) => {
+    lastArgs = args;
+    clearTimeout(timeoutId);
+    timeoutId = setTimeout(invoke, delay);
+  };
+
+  debounced.cancel = () => {
+    clearTimeout(timeoutId);
+    timeoutId = null;
+    lastArgs = null;
+  };
+
+  debounced.flush = () => {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+      invoke();
+    }
+  };
+
+  return debounced;
 }
 
 // Convert markdown to ServiceNow format
@@ -113,6 +146,10 @@ function clearAll() {
   saveSnippetQuickBtn.disabled = true;
   quickSaveForm.classList.add('hidden');
   quickSaveNameInput.value = '';
+  // Cancel any pending debounced draft save and remove persisted popup draft.
+  // Only the popup draft keys are removed; snippets/custom alerts/journal drafts
+  // are untouched.
+  void clearPopupDraft();
   inputEl.focus();
 }
 
@@ -492,6 +529,196 @@ function handleImportFile(e) {
 
 // ==================== Storage ====================
 
+/**
+ * Call a chrome.storage.local method supporting both callback and Promise
+ * implementations. Honors chrome.runtime.lastError when present.
+ */
+function callStorage(methodName, arg) {
+  return new Promise((resolve, reject) => {
+    const storage = (typeof chrome !== 'undefined' && chrome && chrome.storage)
+      ? chrome.storage.local
+      : null;
+
+    if (!storage || typeof storage[methodName] !== 'function') {
+      reject(new Error(`Storage method "${methodName}" is not available`));
+      return;
+    }
+
+    let settled = false;
+    const settleResolve = (value) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    const settleReject = (error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+
+    const callback = (result) => {
+      const runtime = (typeof chrome !== 'undefined' && chrome && chrome.runtime)
+        ? chrome.runtime
+        : null;
+      const lastError = runtime && runtime.lastError;
+      if (lastError) {
+        settleReject(new Error(lastError.message || String(lastError)));
+        return;
+      }
+      settleResolve(result);
+    };
+
+    let maybePromise;
+    try {
+      maybePromise = storage[methodName](arg, callback);
+    } catch (error) {
+      settleReject(error);
+      return;
+    }
+
+    if (maybePromise && typeof maybePromise.then === 'function') {
+      maybePromise.then(
+        (value) => settleResolve(value),
+        (error) => settleReject(error)
+      );
+    }
+  });
+}
+
+function isValidPopupDraft(record) {
+  return Boolean(
+    record &&
+    typeof record === 'object' &&
+    record.schemaVersion === POPUP_DRAFT_SCHEMA_VERSION &&
+    typeof record.content === 'string' &&
+    typeof record.updatedAt === 'number' &&
+    Number.isFinite(record.updatedAt)
+  );
+}
+
+async function writePopupDraftRecord(record) {
+  try {
+    await callStorage('set', { [POPUP_DRAFT_KEY]: record });
+    return true;
+  } catch (error) {
+    console.warn('MD-SN Popup: Failed to save draft:', error);
+    return false;
+  }
+}
+
+async function removeLegacyLastInput() {
+  try {
+    await callStorage('remove', [LEGACY_LAST_INPUT_KEY]);
+    return true;
+  } catch (error) {
+    console.warn('MD-SN Popup: Failed to remove legacy draft:', error);
+    return false;
+  }
+}
+
+async function removePopupDraftKeys() {
+  try {
+    await callStorage('remove', [POPUP_DRAFT_KEY, LEGACY_LAST_INPUT_KEY]);
+    return true;
+  } catch (error) {
+    console.warn('MD-SN Popup: Failed to remove draft:', error);
+    return false;
+  }
+}
+
+/**
+ * Load the popup draft. Prefers mdsn.popupDraft.v1. If absent/invalid, migrates
+ * a non-empty legacy lastInput by writing the new record first and only then
+ * removing lastInput. If the new write fails, legacy data is left untouched and
+ * still used in memory. Never touches journal drafts (mdsn.drafts.v1.*).
+ */
+async function loadPopupDraft() {
+  let stored;
+  try {
+    stored = await callStorage('get', [POPUP_DRAFT_KEY, LEGACY_LAST_INPUT_KEY]);
+  } catch (error) {
+    console.warn('MD-SN Popup: Failed to load draft:', error);
+    return '';
+  }
+
+  const result = stored && typeof stored === 'object' ? stored : {};
+  const legacyValue = result[LEGACY_LAST_INPUT_KEY];
+
+  if (isValidPopupDraft(result[POPUP_DRAFT_KEY])) {
+    // New record wins. Clean up stale legacy key after successful read.
+    if (Object.prototype.hasOwnProperty.call(result, LEGACY_LAST_INPUT_KEY)) {
+      await removeLegacyLastInput();
+    }
+    return result[POPUP_DRAFT_KEY].content;
+  }
+
+  if (typeof legacyValue === 'string' && legacyValue.trim().length > 0) {
+    const record = {
+      schemaVersion: POPUP_DRAFT_SCHEMA_VERSION,
+      content: legacyValue,
+      updatedAt: Date.now()
+    };
+    const wrote = await writePopupDraftRecord(record);
+    if (wrote) {
+      await removeLegacyLastInput();
+    }
+    return legacyValue;
+  }
+
+  // Absent/invalid new record and no usable legacy content.
+  return '';
+}
+
+/**
+ * Save the popup draft. Empty/whitespace-only content removes persisted draft
+ * keys so a cleared popup starts clean. Only writes the new key.
+ */
+async function savePopupDraft(content) {
+  const value = typeof content === 'string' ? content : inputEl.value;
+
+  if (!value || value.trim().length === 0) {
+    return clearPopupDraft();
+  }
+
+  const epoch = popupDraftEpoch;
+  const record = {
+    schemaVersion: POPUP_DRAFT_SCHEMA_VERSION,
+    content: value,
+    updatedAt: Date.now()
+  };
+  const wrote = await writePopupDraftRecord(record);
+
+  // If Clear ran while this write was in flight, make sure it doesn't leave a
+  // resurrected draft behind.
+  if (wrote && epoch !== popupDraftEpoch) {
+    await removePopupDraftKeys();
+    return false;
+  }
+
+  return wrote;
+}
+
+/**
+ * Cancel any pending debounced save and remove the popup draft + legacy key.
+ */
+async function clearPopupDraft() {
+  popupDraftEpoch += 1;
+  if (debouncedSaveDraft) {
+    debouncedSaveDraft.cancel();
+  }
+  return removePopupDraftKeys();
+}
+
+/**
+ * Immediately persist current input (used on blur/pagehide/visibilitychange).
+ */
+function flushPopupDraftSave() {
+  if (debouncedSaveDraft) {
+    debouncedSaveDraft.cancel();
+  }
+  return savePopupDraft(inputEl.value);
+}
+
 function saveCustomAlertsToStorage() {
   chrome.storage.local.set({ customAlertTypes: customAlerts });
 }
@@ -670,7 +897,12 @@ function insertSnippetIntoInput(content) {
 }
 
 // Event listeners
+debouncedSaveDraft = debounce(() => {
+  void savePopupDraft(inputEl.value);
+}, POPUP_DRAFT_DEBOUNCE_MS);
+
 inputEl.addEventListener('input', debounce(convert, 150));
+inputEl.addEventListener('input', () => debouncedSaveDraft());
 copyBtn.addEventListener('click', copyToClipboard);
 clearBtn.addEventListener('click', clearAll);
 
@@ -738,20 +970,29 @@ async function init() {
   renderAlertsList();
   renderSnippetsList();
 
-  chrome.storage.local.get(['lastInput'], (result) => {
-    if (result.lastInput) {
-      inputEl.value = result.lastInput;
+  try {
+    const savedDraft = await loadPopupDraft();
+    if (savedDraft) {
+      inputEl.value = savedDraft;
       convert();
     }
-  });
+  } catch (error) {
+    console.warn('MD-SN Popup: Failed to initialize draft:', error);
+  }
 
   inputEl.focus();
 }
 
-// Save input when popup closes
+// Flush the draft when the popup loses focus or closes.
 window.addEventListener('blur', () => {
-  if (inputEl.value) {
-    chrome.storage.local.set({ lastInput: inputEl.value });
+  void flushPopupDraftSave();
+});
+window.addEventListener('pagehide', () => {
+  void flushPopupDraftSave();
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') {
+    void flushPopupDraftSave();
   }
 });
 
@@ -759,5 +1000,5 @@ window.addEventListener('blur', () => {
 init();
 
 if (typeof globalThis !== 'undefined') {
-  globalThis.__mdSn_popup = { debounce, convert, showToast, copyToClipboard, clearAll, saveQuickSnippet, renderAlertPicker, insertAlertSyntax, validateAlertForm, saveAlert, editAlert, resetAlertForm, resetBuiltInAlert, duplicateAlert, deleteCustomAlert, renderAlertsList, exportAlerts, handleImportFile, saveCustomAlertsToStorage, loadCustomAlertsFromStorage, saveSnippetsToStorage, loadSnippetsFromStorage, renderSnippetsList, editSnippet, saveSnippet, deleteSnippet, insertSnippetIntoInput, switchToTab, openSettingsModal, closeSettingsModal };
+  globalThis.__mdSn_popup = { debounce, convert, showToast, copyToClipboard, clearAll, saveQuickSnippet, renderAlertPicker, insertAlertSyntax, validateAlertForm, saveAlert, editAlert, resetAlertForm, resetBuiltInAlert, duplicateAlert, deleteCustomAlert, renderAlertsList, exportAlerts, handleImportFile, saveCustomAlertsToStorage, loadCustomAlertsFromStorage, saveSnippetsToStorage, loadSnippetsFromStorage, renderSnippetsList, editSnippet, saveSnippet, deleteSnippet, insertSnippetIntoInput, switchToTab, openSettingsModal, closeSettingsModal, loadPopupDraft, savePopupDraft, clearPopupDraft, flushPopupDraftSave, isValidPopupDraft, POPUP_DRAFT_KEY, LEGACY_LAST_INPUT_KEY, POPUP_DRAFT_SCHEMA_VERSION, POPUP_DRAFT_DEBOUNCE_MS };
 }

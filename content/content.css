@@ -134,3 +134,43 @@
   opacity: 0.6;
 }
 
+/* Toolbar shadow host wrapper (fields inside open shadow roots) */
+.md-sn-toolbar-host {
+  display: inline-block;
+}
+
+/* Draft badge */
+.md-sn-draft-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 8px !important;
+  border: 1px solid #0066cc;
+  border-radius: 999px;
+  background: #e8f0fe;
+  color: #0052a3;
+  cursor: pointer;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  opacity: 1;
+}
+
+.md-sn-draft-badge:hover {
+  background: #d6e6fd;
+}
+
+.md-sn-draft-badge.md-sn-draft-badge-posted {
+  border-color: #e65100;
+  background: #fff3e0;
+  color: #a33b00;
+}
+
+.md-sn-draft-badge[data-md-sn-confirm="true"] {
+  border-color: #c62828;
+  background: #ff5252;
+  color: #ffffff;
+}
+

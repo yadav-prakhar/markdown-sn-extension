@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Markdown to ServiceNow",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "description": "Convert Markdown to ServiceNow journal format. Popup converter, context menu, and in-page buttons on ServiceNow journal fields.",
   "author": "Prakhar Yadav",
   "homepage_url": "https://github.com/yadav-prakhar/markdown-sn-extension",
@@ -36,7 +36,24 @@
   "content_scripts": [
     {
       "matches": ["*://*.service-now.com/*", "*://*.servicenow.com/*"],
-      "js": ["lib/markdown-servicenow.js", "content/content.js"],
+      "js": [
+        "lib/markdown-servicenow.js",
+        "shared/draft-protocol.js",
+        "editor/commands.js",
+        "editor/codemirror.bundle.js",
+        "editor/editor.js",
+        "editor/diagnostics.js",
+        "content/sanitizer.js",
+        "content/journal-adapters.js",
+        "content/journal-context.js",
+        "content/journal-discovery.js",
+        "content/journal-toolbar.js",
+        "content/post-tracker.js",
+        "content/snippet-picker.js",
+        "content/editor-modal-styles.js",
+        "content/editor-modal.js",
+        "content/content.js"
+      ],
       "css": ["content/content.css"],
       "all_frames": true,
       "run_at": "document_idle"

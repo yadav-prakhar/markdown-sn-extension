@@ -114,6 +114,57 @@ describe('Content Script - Picker Dropdowns', () => {
 
       expect(document.querySelector('.md-sn-alert-host')).toBeNull();
     });
+
+    it('merges custom alerts (including overrides) from storage updates', () => {
+      const listeners = chrome.storage.onChanged.addListener.mock.calls;
+      const listener = listeners[listeners.length - 1][0];
+      listener({
+        customAlertTypes: {
+          newValue: {
+            CUSTOMALERT: { displayName: 'Custom Alert', emoji: '🚀' },
+            note: { displayName: 'NOTE OVERRIDE' }
+          }
+        }
+      }, 'local');
+      const anchor = makeAnchorBtn();
+      api.openAlertPicker(textarea, anchor);
+      const host = document.querySelector('.md-sn-alert-host');
+      const names = Array.from(host.shadowRoot.querySelectorAll('.name')).map(el => el.textContent);
+      expect(names).toContain('Custom Alert');
+      expect(names).toContain('NOTE OVERRIDE');
+
+      const item = Array.from(host.shadowRoot.querySelectorAll('.item'))
+        .find(el => el.querySelector('.name')?.textContent === 'Custom Alert');
+      item.click();
+      expect(textarea.value).toContain('> [!CUSTOMALERT]');
+    });
+
+    it('inserts alert into a semantic contenteditable adapter', () => {
+      const wrapper = document.createElement('div');
+      wrapper.setAttribute('data-type', 'journal_input');
+      const editor = document.createElement('div');
+      editor.setAttribute('contenteditable', 'true');
+      editor.setAttribute('aria-label', 'Work notes');
+      editor.textContent = 'editable';
+      wrapper.appendChild(editor);
+      document.body.appendChild(wrapper);
+      api.enhanceJournalFields();
+
+      const anchor = makeAnchorBtn();
+      api.openAlertPicker(editor, anchor);
+      const host = document.querySelector('.md-sn-alert-host');
+      const noteItem = Array.from(host.shadowRoot.querySelectorAll('.item'))
+        .find(el => el.querySelector('.name')?.textContent.toUpperCase().includes('NOTE'));
+      noteItem.click();
+      expect(editor.textContent).toContain('> [!NOTE]');
+      wrapper.remove();
+    });
+
+    it('is a no-op for invalid target', () => {
+      const anchor = makeAnchorBtn();
+      api.openAlertPicker(null, anchor);
+      expect(document.querySelector('.md-sn-alert-host')).toBeNull();
+    });
   });
 
   // ==================== openSnippetPicker ====================
@@ -220,6 +271,63 @@ describe('Content Script - Picker Dropdowns', () => {
 
       expect(document.querySelector('.md-sn-snippets-host')).toBeNull();
     });
+
+    it('adds a snippet through the inline form and deletes it', async () => {
+      textarea.value = 'draft content';
+      const anchor = makeAnchorBtn();
+      api.openSnippetPicker(textarea, anchor);
+      const host = document.querySelector('.md-sn-snippets-host');
+      const shadow = host.shadowRoot;
+
+      const contentInput = shadow.querySelector('.add-form textarea');
+      expect(contentInput.value).toBe('draft content');
+
+      shadow.querySelector('.add-btn').click();
+      const nameInput = shadow.querySelector('.add-form input');
+      nameInput.value = 'New Snippet';
+      contentInput.value = 'snippet body';
+      shadow.querySelector('.save-btn').click();
+      await new Promise(r => setTimeout(r, 0));
+
+      expect(shadow.querySelectorAll('.item').length).toBe(1);
+      expect(shadow.querySelector('.snippet-name').textContent).toBe('New Snippet');
+      const stored = await new Promise(resolve => chrome.storage.local.get(['snippets'], resolve));
+      expect(stored.snippets.some(s => s.name === 'New Snippet')).toBe(true);
+
+      // Clicking the snippet inserts its content
+      textarea.value = '';
+      shadow.querySelector('.item').click();
+      expect(textarea.value).toContain('snippet body');
+    });
+
+    it('validates empty snippet name and deletes snippets inline', async () => {
+      const listeners = chrome.storage.onChanged.addListener.mock.calls;
+      const listener = listeners[listeners.length - 1][0];
+      listener({
+        snippets: { newValue: [{ id: '9', name: 'Deletable', content: 'bye' }] }
+      }, 'local');
+      const anchor = makeAnchorBtn();
+      api.openSnippetPicker(textarea, anchor);
+      const host = document.querySelector('.md-sn-snippets-host');
+      const shadow = host.shadowRoot;
+
+      shadow.querySelector('.delete-btn').click();
+      await new Promise(r => setTimeout(r, 0));
+      expect(shadow.querySelector('.empty')).not.toBeNull();
+
+      // Add empty name -> error class
+      shadow.querySelector('.add-btn').click();
+      shadow.querySelector('.save-btn').click();
+      expect(shadow.querySelector('.add-form input').classList.contains('error')).toBe(true);
+      shadow.querySelector('.cancel-btn').click();
+      expect(shadow.querySelector('.add-btn').style.display).toBe('');
+    });
+
+    it('is a no-op for invalid target', () => {
+      const anchor = makeAnchorBtn();
+      api.openSnippetPicker(null, anchor);
+      expect(document.querySelector('.md-sn-snippets-host')).toBeNull();
+    });
   });
 
   // ==================== openCheatsheet ====================
@@ -297,6 +405,17 @@ describe('Content Script - Picker Dropdowns', () => {
       firstItem.click();
 
       expect(textarea.value.length).toBeGreaterThan(0);
+    });
+
+    it('closes via close button and ignores invalid target', async () => {
+      const anchor = makeAnchorBtn();
+      api.openCheatsheet(textarea, anchor);
+      const host = document.querySelector('.md-sn-cheatsheet-host');
+      host.shadowRoot.querySelector('.close-btn').click();
+      expect(document.querySelector('.md-sn-cheatsheet-host')).toBeNull();
+
+      api.openCheatsheet(null, anchor);
+      expect(document.querySelector('.md-sn-cheatsheet-host')).toBeNull();
     });
   });
 });

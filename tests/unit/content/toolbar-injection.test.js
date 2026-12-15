@@ -1,322 +1,358 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { setupContent } from './_setup.js';
+import {
+  buildClassicActivityForm,
+  buildContentEditableJournal
+} from '../../fixtures/journal-fixtures.js';
 
-describe('Content Script - Toolbar Injection', () => {
-  const BUTTON_CLASS = 'md-sn-convert-btn';
-  const TOOLBAR_CLASS = 'md-sn-toolbar';
+const BUTTON_CLASS = 'md-sn-convert-btn';
+const TOOLBAR_CLASS = 'md-sn-toolbar';
 
-  let createConvertButton;
-  let createToolbar;
-  let addToolbarToField;
-  let showNotification;
+function makeFormFixture(id = 'incident.do', field = 'work_notes', sysId = 'abc123') {
+  const form = document.createElement('form');
+  form.id = id;
+  if (sysId) {
+    const hidden = document.createElement('input');
+    hidden.type = 'hidden';
+    hidden.name = 'sys_id';
+    hidden.value = sysId;
+    form.appendChild(hidden);
+  }
+  const grandparent = document.createElement('div');
+  const parent = document.createElement('div');
+  const textarea = document.createElement('textarea');
+  textarea.id = field === 'comments' ? 'incident.comments' : 'activity-stream-textarea';
+  textarea.setAttribute('data-stream-text-input', field);
+  parent.appendChild(textarea);
+  grandparent.appendChild(parent);
+  form.appendChild(grandparent);
+  document.body.appendChild(form);
+  return { form, grandparent, parent, textarea };
+}
 
-  beforeEach(() => {
-    // Mock chrome.runtime.getURL
-    chrome.runtime.getURL = vi.fn((path) => `chrome-extension://test-id/${path}`);
+describe('Content Script - Toolbar Injection (real content.js)', () => {
+  let api, textarea, repo;
 
-    // Mock markdownServicenow
-    global.markdownServicenow = {
-      convertMarkdownToServiceNow: vi.fn((text) => `<p>${text}</p>`)
-    };
+  async function cleanupAsync() {
+    if (globalThis.MdSnModal && MdSnModal.isOpen()) {
+      try { await MdSnModal.close(); } catch (_) { /* ignore */ }
+    }
+    document.querySelectorAll(
+      '.md-sn-modal-host, .md-sn-alert-host, .md-sn-snippets-host, .md-sn-cheatsheet-host, .md-sn-notification'
+    ).forEach(el => el.remove());
+    if (typeof window !== 'undefined') delete window.__mdSnModalOpen;
+  }
 
-    // Mock console.log
-    global.console.log = vi.fn();
-
-    // Define createConvertButton from content.js
-    createConvertButton = function() {
-      const btn = document.createElement('button');
-      btn.className = BUTTON_CLASS;
-      btn.innerHTML = `<img src="${chrome.runtime.getURL('icons/Icon.svg')}" alt="Convert Markdown">`;
-      btn.title = 'Convert Markdown to ServiceNow format';
-      btn.type = 'button';
-      return btn;
-    };
-
-    // Define createToolbar from content.js
-    createToolbar = function() {
-      const toolbar = document.createElement('div');
-      toolbar.className = TOOLBAR_CLASS;
-
-      const convertBtn = createConvertButton();
-      toolbar.appendChild(convertBtn);
-
-      return toolbar;
-    };
-
-    // Define showNotification from content.js
-    showNotification = function(message, type = 'success') {
-      const existing = document.querySelector('.md-sn-notification');
-      if (existing) existing.remove();
-
-      const notification = document.createElement('div');
-      notification.className = `md-sn-notification md-sn-notification-${type}`;
-      notification.textContent = message;
-      document.body.appendChild(notification);
-
-      setTimeout(() => {
-        notification.classList.add('md-sn-notification-hide');
-        setTimeout(() => notification.remove(), 300);
-      }, 2000);
-    };
-
-    // Define addToolbarToField from content.js
-    addToolbarToField = function(textarea, convertTextarea) {
-      if (textarea.dataset.mdSnEnhanced) return;
-      textarea.dataset.mdSnEnhanced = 'true';
-
-      const toolbar = createToolbar();
-
-      const textareaParent = textarea.parentNode;
-      if (!textareaParent || !textareaParent.parentNode) return;
-
-      textareaParent.parentNode.insertBefore(toolbar, textareaParent.nextSibling);
-
-      toolbar.querySelector(`.${BUTTON_CLASS}`).addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (convertTextarea) convertTextarea(textarea);
-      });
-    };
+  beforeEach(async () => {
+    ({ api, textarea, repo } = await setupContent());
   });
 
-  describe('createConvertButton', () => {
-    it('should create button with correct class', () => {
-      const btn = createConvertButton();
-      expect(btn.className).toBe(BUTTON_CLASS);
-    });
+  afterEach(async () => {
+    await cleanupAsync();
+  });
 
-    it('should create button with image', () => {
-      const btn = createConvertButton();
+  describe('button factories', () => {
+    it('createConvertButton has class, icon, type, title and uses runtime.getURL', () => {
+      chrome.runtime.getURL.mockClear();
+      const btn = api.createConvertButton();
+      expect(btn.className).toBe(BUTTON_CLASS);
       const img = btn.querySelector('img');
       expect(img).not.toBeNull();
       expect(img.alt).toBe('Convert Markdown');
-    });
-
-    it('should set button type to button', () => {
-      const btn = createConvertButton();
       expect(btn.type).toBe('button');
-    });
-
-    it('should set title attribute', () => {
-      const btn = createConvertButton();
       expect(btn.title).toBe('Convert Markdown to ServiceNow format');
+      expect(chrome.runtime.getURL).toHaveBeenCalledWith('icons/Icon.svg');
     });
 
-    it('should use chrome.runtime.getURL for icon path', () => {
-      createConvertButton();
-      expect(chrome.runtime.getURL).toHaveBeenCalledWith('icons/Icon.svg');
+    it('creates preview, alert, restore, snippets, cheatsheet and draft badge buttons', () => {
+      const expected = [
+        [api.createPreviewButton, 'md-sn-preview-btn', '👁'],
+        [api.createAlertPickerButton, 'md-sn-alert-picker-btn', '🔖'],
+        [api.createRestoreButton, 'md-sn-restore-btn', '↩️'],
+        [api.createSnippetsButton, 'md-sn-snippets-btn', '📋'],
+        [api.createCheatsheetButton, 'md-sn-cheatsheet-btn', '?'],
+        [api.createDraftBadgeButton, 'md-sn-draft-badge', 'Draft']
+      ];
+      expected.forEach(([factory, cls, text]) => {
+        const btn = factory();
+        expect(btn.className).toBe(cls);
+        expect(btn.textContent).toBe(text);
+        expect(btn.type).toBe('button');
+      });
+      const badge = api.createDraftBadgeButton();
+      expect(badge.style.display).toBe('none');
     });
   });
 
   describe('createToolbar', () => {
-    it('should create toolbar with correct class', () => {
-      const toolbar = createToolbar();
-      expect(toolbar.className).toBe(TOOLBAR_CLASS);
-    });
-
-    it('should contain convert button', () => {
-      const toolbar = createToolbar();
-      const btn = toolbar.querySelector(`.${BUTTON_CLASS}`);
-      expect(btn).not.toBeNull();
-    });
-
-    it('should be a div element', () => {
-      const toolbar = createToolbar();
+    it('creates div toolbar with all buttons, restore and badge hidden initially', () => {
+      const toolbar = api.createToolbar(textarea);
       expect(toolbar.tagName).toBe('DIV');
+      expect(toolbar.className).toBe(TOOLBAR_CLASS);
+      expect(toolbar.querySelector(`.${BUTTON_CLASS}`)).not.toBeNull();
+      expect(toolbar.querySelector('.md-sn-preview-btn')).not.toBeNull();
+      expect(toolbar.querySelector('.md-sn-alert-picker-btn')).not.toBeNull();
+      expect(toolbar.querySelector('.md-sn-snippets-btn')).not.toBeNull();
+      expect(toolbar.querySelector('.md-sn-cheatsheet-btn')).not.toBeNull();
+      const restore = toolbar.querySelector('.md-sn-restore-btn');
+      expect(restore).not.toBeNull();
+      expect(restore.style.display).toBe('none');
+      const badge = toolbar.querySelector('.md-sn-draft-badge');
+      expect(badge).not.toBeNull();
+      expect(badge.style.display).toBe('none');
+      expect(toolbar.getAttribute('data-md-sn')).toBe('toolbar');
+    });
+
+    it('wires convert and restore buttons to the target field', () => {
+      const original = '# Heading';
+      textarea.value = original;
+      const toolbar = api.createToolbar(textarea);
+      document.body.appendChild(toolbar);
+
+      toolbar.querySelector(`.${BUTTON_CLASS}`).click();
+      expect(textarea.value).not.toBe(original);
+      expect(textarea.value.length).toBeGreaterThan(0);
+      expect(toolbar.querySelector('.md-sn-restore-btn').style.display).toBe('inline-flex');
+
+      toolbar.querySelector('.md-sn-restore-btn').click();
+      expect(textarea.value).toBe(original);
+      expect(toolbar.querySelector('.md-sn-restore-btn').style.display).toBe('none');
+      toolbar.remove();
+    });
+
+    it('wires preview, alert, snippets and cheatsheet buttons', () => {
+      textarea.value = 'note';
+      const toolbar = api.createToolbar(textarea);
+      document.body.appendChild(toolbar);
+
+      toolbar.querySelector('.md-sn-alert-picker-btn').click();
+      expect(document.querySelector('.md-sn-alert-host')).not.toBeNull();
+      document.querySelector('.md-sn-alert-host').remove();
+
+      toolbar.querySelector('.md-sn-snippets-btn').click();
+      expect(document.querySelector('.md-sn-snippets-host')).not.toBeNull();
+      document.querySelector('.md-sn-snippets-host').remove();
+
+      toolbar.querySelector('.md-sn-cheatsheet-btn').click();
+      expect(document.querySelector('.md-sn-cheatsheet-host')).not.toBeNull();
+      document.querySelector('.md-sn-cheatsheet-host').remove();
+
+      toolbar.querySelector('.md-sn-preview-btn').click();
+      expect(document.querySelector('.md-sn-modal-host')).not.toBeNull();
+      toolbar.remove();
     });
   });
 
   describe('showNotification', () => {
-    it('should create notification element', () => {
-      showNotification('Test message');
+    it('creates notification element with success class by default', () => {
+      api.showNotification('Test message');
       const notification = document.querySelector('.md-sn-notification');
       expect(notification).not.toBeNull();
       expect(notification.textContent).toBe('Test message');
-    });
-
-    it('should apply success class by default', () => {
-      showNotification('Success');
-      const notification = document.querySelector('.md-sn-notification');
       expect(notification.classList.contains('md-sn-notification-success')).toBe(true);
+      expect(notification.parentNode).toBe(document.body);
     });
 
-    it('should apply error class when type is error', () => {
-      showNotification('Error', 'error');
-      const notification = document.querySelector('.md-sn-notification');
-      expect(notification.classList.contains('md-sn-notification-error')).toBe(true);
-    });
-
-    it('should remove existing notification before showing new one', () => {
-      showNotification('First');
-      showNotification('Second');
+    it('applies error class and replaces existing notification', () => {
+      api.showNotification('First');
+      api.showNotification('Error', 'error');
       const notifications = document.querySelectorAll('.md-sn-notification');
       expect(notifications.length).toBe(1);
-      expect(notifications[0].textContent).toBe('Second');
-    });
-
-    it('should append notification to body', () => {
-      showNotification('Test');
-      const notification = document.querySelector('.md-sn-notification');
-      expect(notification.parentNode).toBe(document.body);
+      expect(notifications[0].textContent).toBe('Error');
+      expect(notifications[0].classList.contains('md-sn-notification-error')).toBe(true);
     });
   });
 
-  describe('addToolbarToField', () => {
-    it('should add toolbar to textarea', () => {
-      const parent = document.createElement('div');
-      const wrapper = document.createElement('div');
-      const textarea = document.createElement('textarea');
-      wrapper.appendChild(textarea);
-      parent.appendChild(wrapper);
-      document.body.appendChild(parent);
+  describe('addToolbarToField / enhanceJournalFields', () => {
+    it('adds toolbar after textarea parent wrapper and marks enhanced', () => {
+      const { form, grandparent, parent, textarea: ta } = makeFormFixture();
+      api.enhanceJournalFields();
 
-      addToolbarToField(textarea);
+      const toolbar = grandparent.querySelector(`.${TOOLBAR_CLASS}`);
+      expect(toolbar).not.toBeNull();
+      expect(toolbar.previousElementSibling).toBe(parent);
+      expect(ta.dataset.mdSnEnhanced).toBe('true');
+      if (form.parentNode) form.parentNode.removeChild(form);
+    });
 
-      const toolbar = parent.querySelector(`.${TOOLBAR_CLASS}`);
+    it('addToolbarToField enhances a single field and is idempotent', () => {
+      const { form, grandparent, textarea: ta } = makeFormFixture();
+      const entry = api.addToolbarToField(ta);
+      expect(entry).not.toBeNull();
+      expect(ta.dataset.mdSnEnhanced).toBe('true');
+      expect(grandparent.querySelectorAll(`.${TOOLBAR_CLASS}`).length).toBe(1);
+
+      api.addToolbarToField(ta);
+      api.addToolbarToField(ta);
+      expect(grandparent.querySelectorAll(`.${TOOLBAR_CLASS}`).length).toBe(1);
+      if (form.parentNode) form.parentNode.removeChild(form);
+    });
+
+    it('does not enhance pre-marked or non-journal elements', () => {
+      const { form, grandparent, textarea: ta } = makeFormFixture();
+      ta.dataset.mdSnEnhanced = 'true';
+      api.addToolbarToField(ta);
+      expect(grandparent.querySelector(`.${TOOLBAR_CLASS}`)).toBeNull();
+
+      expect(api.addToolbarToField(document.createElement('div'))).toBeNull();
+      expect(api.addToolbarToField(null)).toBeNull();
+      expect(api.addToolbarToField(undefined)).toBeNull();
+
+      // Non-journal textarea is ignored by discovery-based enhancement
+      const plain = document.createElement('textarea');
+      document.body.appendChild(plain);
+      api.enhanceJournalFields();
+      expect(plain.dataset.mdSnEnhanced).toBeUndefined();
+      expect(api.getEnhancedEntry(plain)).toBeNull();
+      if (form.parentNode) form.parentNode.removeChild(form);
+      plain.remove();
+    });
+
+    it('does not enhance hidden or description fields', () => {
+      const { form, grandparent, parent, textarea: ta } = makeFormFixture();
+      ta.hidden = true;
+      api.enhanceJournalFields();
+      expect(grandparent.querySelector(`.${TOOLBAR_CLASS}`)).toBeNull();
+      expect(ta.dataset.mdSnEnhanced).toBeUndefined();
+      ta.hidden = false;
+
+      const desc = document.createElement('textarea');
+      desc.id = 'incident.description';
+      parent.appendChild(desc);
+      api.enhanceJournalFields();
+      expect(desc.dataset.mdSnEnhanced).toBeUndefined();
+
+      // default fixture journal field is enhanced
+      expect(textarea.dataset.mdSnEnhanced).toBe('true');
+      expect(textarea.parentElement.parentElement.querySelector(`.${TOOLBAR_CLASS}`)).not.toBeNull();
+      if (form.parentNode) form.parentNode.removeChild(form);
+    });
+
+    it('injects toolbar for semantic contenteditable field outside the editable region', () => {
+      const { wrapper, editor } = buildContentEditableJournal({
+        wrapperAttribute: ['data-type', 'journal_input'],
+        ariaLabel: 'Work notes',
+        text: '**note**'
+      });
+      api.enhanceJournalFields();
+      const entry = api.getEnhancedEntry(editor);
+      expect(entry).not.toBeNull();
+      const toolbar = entry.toolbar;
+      expect(editor.dataset.mdSnEnhanced).toBe('true');
+      expect(editor.contains(toolbar)).toBe(false);
+      expect(toolbar.isConnected).toBe(true);
+      expect(toolbar.className).toBe(TOOLBAR_CLASS);
+      wrapper.remove();
+    });
+
+    it('injects isolated toolbar inside open shadow root field and conversion works', () => {
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const shadow = host.attachShadow({ mode: 'open' });
+      const container = document.createElement('div');
+      container.setAttribute('data-type', 'journal_input');
+      const ta = document.createElement('textarea');
+      ta.id = 'incident.work_notes';
+      ta.value = '# Shadow Heading';
+      container.appendChild(ta);
+      shadow.appendChild(container);
+
+      api.enhanceJournalFields();
+      expect(ta.dataset.mdSnEnhanced).toBe('true');
+
+      const toolbarHost = shadow.querySelector('.md-sn-toolbar-host');
+      expect(toolbarHost).not.toBeNull();
+      expect(toolbarHost.shadowRoot).not.toBeNull();
+      const style = toolbarHost.shadowRoot.querySelector('style');
+      expect(style.textContent).toContain('.md-sn-toolbar');
+      const toolbar = toolbarHost.shadowRoot.querySelector(`.${TOOLBAR_CLASS}`);
       expect(toolbar).not.toBeNull();
 
-      document.body.removeChild(parent);
+      toolbar.querySelector(`.${BUTTON_CLASS}`).click();
+      expect(ta.value).not.toBe('# Shadow Heading');
+      expect(ta.value.length).toBeGreaterThan(0);
+      expect(toolbar.querySelector('.md-sn-restore-btn').style.display).toBe('inline-flex');
+      host.remove();
     });
 
-    it('should mark textarea as enhanced', () => {
-      const parent = document.createElement('div');
-      const wrapper = document.createElement('div');
-      const textarea = document.createElement('textarea');
-      wrapper.appendChild(textarea);
-      parent.appendChild(wrapper);
-      document.body.appendChild(parent);
+    it('allows a contenteditable field to be converted, restored and picker-inserted', () => {
+      const { wrapper, editor } = buildContentEditableJournal({
+        wrapperAttribute: ['data-type', 'journal_input'],
+        ariaLabel: 'Work notes',
+        text: '**editable** note'
+      });
+      api.enhanceJournalFields();
+      const originalMarkdown = editor.textContent;
+      const entry = api.getEnhancedEntry(editor);
+      const toolbar = entry.toolbar;
 
-      addToolbarToField(textarea);
+      const result = api.convertTextarea(editor, toolbar);
+      expect(result.ok).toBe(true);
+      expect(editor.textContent).not.toBe(originalMarkdown);
 
-      expect(textarea.dataset.mdSnEnhanced).toBe('true');
+      const restoreBtn = toolbar.querySelector('.md-sn-restore-btn');
+      expect(restoreBtn.style.display).toBe('inline-flex');
 
-      document.body.removeChild(parent);
+      api.restoreMarkdown(editor, toolbar);
+      expect(editor.textContent).toBe(originalMarkdown);
+
+      api.insertAlertIntoTextarea(editor, 'NOTE', { start: 0, end: 0 });
+      expect(editor.textContent).toContain('> [!NOTE]');
+      wrapper.remove();
     });
 
-    it('should not add toolbar if already enhanced', () => {
-      const parent = document.createElement('div');
-      const wrapper = document.createElement('div');
-      const textarea = document.createElement('textarea');
-      textarea.dataset.mdSnEnhanced = 'true';
-      wrapper.appendChild(textarea);
-      parent.appendChild(wrapper);
-      document.body.appendChild(parent);
+    it('shows toast when converting empty fields or missing adapter/library', () => {
+      const { form, textarea: ta } = makeFormFixture();
+      api.enhanceJournalFields();
+      ta.value = '   ';
+      api.convertTextarea(ta, null);
+      expect(document.querySelector('.md-sn-notification-error')).not.toBeNull();
 
-      addToolbarToField(textarea);
+      const empty = document.createElement('textarea');
+      empty.id = 'incident.comments';
+      document.body.appendChild(empty);
+      api.convertTextarea(empty, null);
+      expect(document.querySelector('.md-sn-notification-error')).not.toBeNull();
 
-      const toolbars = parent.querySelectorAll(`.${TOOLBAR_CLASS}`);
-      expect(toolbars.length).toBe(0);
+      api.convertTextarea(null, null);
+      expect(document.querySelector('.md-sn-notification-error').textContent).toContain('unavailable');
 
-      document.body.removeChild(parent);
-    });
-
-    it('should position toolbar after textarea parent', () => {
-      const parent = document.createElement('div');
-      const wrapper = document.createElement('div');
-      wrapper.id = 'wrapper';
-      const textarea = document.createElement('textarea');
-      wrapper.appendChild(textarea);
-      parent.appendChild(wrapper);
-      document.body.appendChild(parent);
-
-      addToolbarToField(textarea);
-
-      const toolbar = parent.querySelector(`.${TOOLBAR_CLASS}`);
-      expect(toolbar.previousElementSibling.id).toBe('wrapper');
-
-      document.body.removeChild(parent);
-    });
-
-    it('should apply inline styles to toolbar', () => {
-      const parent = document.createElement('div');
-      const wrapper = document.createElement('div');
-      const textarea = document.createElement('textarea');
-      wrapper.appendChild(textarea);
-      parent.appendChild(wrapper);
-      document.body.appendChild(parent);
-
-      addToolbarToField(textarea);
-
-      const toolbar = parent.querySelector(`.${TOOLBAR_CLASS}`);
-      expect(toolbar.className).toBe(TOOLBAR_CLASS);
-
-      document.body.removeChild(parent);
-    });
-
-    it('should add click handler to button', () => {
-      const parent = document.createElement('div');
-      const wrapper = document.createElement('div');
-      const textarea = document.createElement('textarea');
-      textarea.value = '# Test';
-      wrapper.appendChild(textarea);
-      parent.appendChild(wrapper);
-      document.body.appendChild(parent);
-
-      const mockConvert = vi.fn();
-      addToolbarToField(textarea, mockConvert);
-
-      const btn = parent.querySelector(`.${BUTTON_CLASS}`);
-      btn.click();
-
-      expect(mockConvert).toHaveBeenCalledWith(textarea);
-
-      document.body.removeChild(parent);
-    });
-
-    it('should handle missing parent gracefully', () => {
-      const textarea = document.createElement('textarea');
-      // Textarea has no parent
-      expect(() => addToolbarToField(textarea)).not.toThrow();
-    });
-
-    it('should handle missing grandparent gracefully', () => {
-      const wrapper = document.createElement('div');
-      const textarea = document.createElement('textarea');
-      wrapper.appendChild(textarea);
-      // Wrapper has no parent
-      expect(() => addToolbarToField(textarea)).not.toThrow();
+      const savedLib = globalThis.markdownServicenow;
+      delete globalThis.markdownServicenow;
+      try {
+        ta.value = '**x**';
+        const res = api.convertTextarea(ta, null);
+        expect(res.ok).toBe(false);
+        expect(document.querySelector('.md-sn-notification-error').textContent).toContain('Library not loaded');
+      } finally {
+        globalThis.markdownServicenow = savedLib;
+      }
+      if (form.parentNode) form.parentNode.removeChild(form);
+      empty.remove();
     });
   });
 
   describe('Toolbar Integration', () => {
-    it('should create complete toolbar with button and styling', () => {
-      const parent = document.createElement('div');
-      const wrapper = document.createElement('div');
-      const textarea = document.createElement('textarea');
-      wrapper.appendChild(textarea);
-      parent.appendChild(wrapper);
-      document.body.appendChild(parent);
-
-      addToolbarToField(textarea);
-
-      const toolbar = parent.querySelector(`.${TOOLBAR_CLASS}`);
-      const button = toolbar.querySelector(`.${BUTTON_CLASS}`);
-      const img = button.querySelector('img');
-
-      expect(toolbar).not.toBeNull();
+    it('creates complete toolbar on default fixture without duplicates', () => {
+      api.enhanceJournalFields();
+      api.enhanceJournalFields();
+      const grandparent = textarea.parentElement.parentElement;
+      const toolbars = grandparent.querySelectorAll(`.${TOOLBAR_CLASS}`);
+      expect(toolbars.length).toBe(1);
+      const button = toolbars[0].querySelector(`.${BUTTON_CLASS}`);
       expect(button).not.toBeNull();
-      expect(img).not.toBeNull();
+      expect(button.querySelector('img')).not.toBeNull();
       expect(button.type).toBe('button');
-      expect(toolbar.className).toBe(TOOLBAR_CLASS);
-
-      document.body.removeChild(parent);
     });
 
-    it('should prevent adding multiple toolbars to same textarea', () => {
-      const parent = document.createElement('div');
-      const wrapper = document.createElement('div');
-      const textarea = document.createElement('textarea');
-      wrapper.appendChild(textarea);
-      parent.appendChild(wrapper);
-      document.body.appendChild(parent);
-
-      addToolbarToField(textarea);
-      addToolbarToField(textarea);
-      addToolbarToField(textarea);
-
-      const toolbars = parent.querySelectorAll(`.${TOOLBAR_CLASS}`);
-      expect(toolbars.length).toBe(1);
-
-      document.body.removeChild(parent);
+    it('default textarea is enhanced on setup with working convert button', () => {
+      const grandparent = textarea.parentElement.parentElement;
+      const toolbar = grandparent.querySelector(`.${TOOLBAR_CLASS}`);
+      expect(toolbar).not.toBeNull();
+      expect(textarea.dataset.mdSnEnhanced).toBe('true');
+      textarea.value = '# Init Convert';
+      toolbar.querySelector(`.${BUTTON_CLASS}`).click();
+      expect(textarea.value).not.toBe('# Init Convert');
     });
   });
 });

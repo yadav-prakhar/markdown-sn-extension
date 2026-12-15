@@ -43,27 +43,31 @@ Only include files that actually changed.
 
 ## 5. Build the release package
 
-Create a zip containing only the extension files — no dev/test/docs files:
-
 ```bash
-zip -r markdown-to-servicenow-v<VERSION>.zip manifest.json background/ content/ popup/ lib/ icons/ --exclude "*.DS_Store"
+npm run package
 ```
 
-Replace `<VERSION>` with the actual version string (e.g. `3.0.0`).
-
-Confirm the zip is created and report its file size.
+This runs `scripts/package-release.sh`, which:
+- reads the version from `manifest.json`
+- verifies every file referenced by `manifest.json` exists (content scripts, CSS, service worker, popup, icons, web-accessible resources)
+- zips only runtime files — `manifest.json`, `background/`, `content/`, `shared/`, `editor/` (js only, no `src/`), `lib/`, `popup/`, `icons/` — excluding `.DS_Store`
+- writes `markdown-to-servicenow-v<VERSION>.zip` in the project root and prints size + top-level entries
 
 ## 6. Verify zip contents
 
-Run `unzip -l markdown-to-servicenow-v<VERSION>.zip` and confirm only these paths are present:
+Confirm these top-level entries are present and nothing else:
+
 - `manifest.json`
 - `background/`
 - `content/`
-- `popup/`
+- `shared/`
+- `editor/`
 - `lib/`
+- `popup/`
 - `icons/`
 
-No `node_modules`, `tests`, `docs`, `screenshots`, or config files.
+No `node_modules/`, `tests/`, `docs/`, `screenshots/`, `scripts/`, `.omc/`, or config files.
+`editor/codemirror.bundle.js` **must** be inside the zip — without it the modal falls back to the native textarea.
 
 ## 7. Commit CHANGELOG if updated
 

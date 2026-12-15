@@ -1,237 +1,201 @@
 import { describe, it, expect, beforeEach } from 'vitest';
+import { setupContent } from './_setup.js';
+import {
+  buildClassicActivityForm,
+  buildWorkspaceTextarea,
+  buildContentEditableJournal,
+  buildGenericContentEditable,
+  buildDescriptionTextarea
+} from '../../fixtures/journal-fixtures.js';
 
-describe('Content Script - Field Detection', () => {
-  let isJournalField;
+describe('Content Script - Field Detection (real discovery/adapter source)', () => {
+  let api;
 
-  beforeEach(() => {
-    // Mock the global markdownServicenow
-    global.markdownServicenow = {
-      convertMarkdownToServiceNow: (text) => `<p>${text}</p>`
-    };
-
-    // Define the isJournalField function from content.js
-    const JOURNAL_SELECTORS = [
-      'textarea[id$=".work_notes"]',
-      'textarea[id$=".comments"]',
-      'textarea[id^="activity-stream"]',
-      '#activity-stream-textarea',
-      '#activity-stream-work_notes-textarea',
-      '#activity-stream-comments-textarea',
-      '[data-type="journal_input"] textarea'
-    ];
-
-    const EXCLUDED_PATTERNS = [
-      'description',
-      'short_description',
-      'resolution_notes',
-      'justification'
-    ];
-
-    isJournalField = function(element) {
-      if (!element || element.tagName !== 'TEXTAREA') return false;
-      if (element.dataset.mdSnEnhanced) return false;
-
-      const id = (element.id || '').toLowerCase();
-      const name = (element.name || '').toLowerCase();
-
-      const isExcluded = EXCLUDED_PATTERNS.some(pattern =>
-        id.includes(pattern) || name.includes(pattern)
-      );
-      if (isExcluded) return false;
-
-      const matches = JOURNAL_SELECTORS.some(selector => {
-        try {
-          return element.matches(selector);
-        } catch {
-          return false;
-        }
-      });
-
-      return matches;
-    };
+  beforeEach(async () => {
+    ({ api } = await setupContent());
   });
 
   describe('Work Notes Detection', () => {
-    it('should detect work_notes textarea', () => {
+    it('detects work_notes textarea', () => {
       const textarea = document.createElement('textarea');
       textarea.id = 'incident.work_notes';
-      expect(isJournalField(textarea)).toBe(true);
+      expect(api.isJournalField(textarea)).toBe(true);
     });
 
-    it('should detect task work_notes textarea', () => {
-      const textarea = document.createElement('textarea');
-      textarea.id = 'task.work_notes';
-      expect(isJournalField(textarea)).toBe(true);
-    });
-
-    it('should detect change_request work_notes textarea', () => {
-      const textarea = document.createElement('textarea');
-      textarea.id = 'change_request.work_notes';
-      expect(isJournalField(textarea)).toBe(true);
+    it('detects task and change_request work_notes textareas', () => {
+      ['task.work_notes', 'change_request.work_notes', 'problem.work_notes'].forEach(id => {
+        const textarea = document.createElement('textarea');
+        textarea.id = id;
+        expect(api.isJournalField(textarea)).toBe(true);
+      });
     });
   });
 
   describe('Comments Detection', () => {
-    it('should detect comments textarea', () => {
-      const textarea = document.createElement('textarea');
-      textarea.id = 'incident.comments';
-      expect(isJournalField(textarea)).toBe(true);
-    });
-
-    it('should detect task comments textarea', () => {
-      const textarea = document.createElement('textarea');
-      textarea.id = 'task.comments';
-      expect(isJournalField(textarea)).toBe(true);
+    it('detects comments textarea with any prefix', () => {
+      ['incident.comments', 'task.comments', 'change_request.comments'].forEach(id => {
+        const textarea = document.createElement('textarea');
+        textarea.id = id;
+        expect(api.isJournalField(textarea)).toBe(true);
+      });
     });
   });
 
   describe('Activity Stream Detection', () => {
-    it('should detect activity-stream textarea by ID', () => {
-      const textarea = document.createElement('textarea');
-      textarea.id = 'activity-stream-textarea';
-      expect(isJournalField(textarea)).toBe(true);
-    });
-
-    it('should detect activity-stream-work_notes textarea', () => {
-      const textarea = document.createElement('textarea');
-      textarea.id = 'activity-stream-work_notes-textarea';
-      expect(isJournalField(textarea)).toBe(true);
-    });
-
-    it('should detect activity-stream-comments textarea', () => {
-      const textarea = document.createElement('textarea');
-      textarea.id = 'activity-stream-comments-textarea';
-      expect(isJournalField(textarea)).toBe(true);
-    });
-
-    it('should detect activity-stream with prefix', () => {
-      const textarea = document.createElement('textarea');
-      textarea.id = 'activity-stream-custom-field';
-      expect(isJournalField(textarea)).toBe(true);
+    it('detects activity-stream textareas by id', () => {
+      const ids = [
+        'activity-stream-textarea',
+        'activity-stream-work_notes-textarea',
+        'activity-stream-comments-textarea',
+        'activity-stream-custom-field'
+      ];
+      ids.forEach(id => {
+        const textarea = document.createElement('textarea');
+        textarea.id = id;
+        expect(api.isJournalField(textarea)).toBe(true);
+      });
     });
   });
 
   describe('Workspace UI Detection', () => {
-    it('should detect journal_input textarea', () => {
-      const container = document.createElement('div');
-      container.setAttribute('data-type', 'journal_input');
-      const textarea = document.createElement('textarea');
-      container.appendChild(textarea);
-      document.body.appendChild(container);
+    it('detects journal_input container textarea', () => {
+      const { textarea } = buildWorkspaceTextarea();
+      expect(api.isJournalField(textarea)).toBe(true);
+    });
+  });
 
-      expect(isJournalField(textarea)).toBe(true);
+  describe('Semantic contenteditable detection', () => {
+    it('detects semantic contenteditable journal editors (wrapper attribute, class, aria-label, placeholder)', () => {
+      const cases = [
+        { wrapperAttribute: ['data-type', 'journal_input'], ariaLabel: 'Work notes' },
+        { wrapperClass: 'journal_input' },
+        { editorClass: 'work_notes-editor' },
+        { editorId: 'activity-stream-editor' },
+        { ariaLabel: 'Additional comments' },
+        { placeholder: 'Work notes' },
+        { attrs: { 'data-stream-text-input': 'work_notes' } }
+      ];
+      cases.forEach((options, index) => {
+        const { wrapper, editor } = buildContentEditableJournal(options);
+        expect(api.isJournalField(editor), 'case ' + index).toBe(true);
+        wrapper.remove();
+      });
+    });
 
-      document.body.removeChild(container);
+    it('never detects generic contenteditable / role=textbox editors', () => {
+      const { wrapper, editor } = buildGenericContentEditable({ ariaLabel: 'Search notes' });
+      expect(api.isJournalField(editor)).toBe(false);
+      wrapper.remove();
+
+      const plain = document.createElement('div');
+      plain.setAttribute('contenteditable', 'true');
+      plain.setAttribute('role', 'textbox');
+      document.body.appendChild(plain);
+      expect(api.isJournalField(plain)).toBe(false);
+      plain.remove();
+    });
+
+    it('excludes contenteditable fields inside description-like ancestors', () => {
+      const { wrapper, editor } = buildContentEditableJournal({
+        wrapperClass: 'short_description-editor',
+        ariaLabel: 'Work notes'
+      });
+      expect(api.isJournalField(editor)).toBe(false);
+      wrapper.remove();
     });
   });
 
   describe('Exclusion Patterns', () => {
-    it('should exclude description field', () => {
-      const textarea = document.createElement('textarea');
-      textarea.id = 'incident.description';
-      expect(isJournalField(textarea)).toBe(false);
+    it('excludes description, short_description, resolution_notes, justification', () => {
+      ['incident.description', 'incident.short_description', 'incident.resolution_notes',
+        'change_request.justification', 'incident.description_work_notes'].forEach(id => {
+        const textarea = document.createElement('textarea');
+        textarea.id = id;
+        expect(api.isJournalField(textarea), id).toBe(false);
+      });
     });
 
-    it('should exclude short_description field', () => {
+    it('excludes field with description in name attribute', () => {
       const textarea = document.createElement('textarea');
-      textarea.id = 'incident.short_description';
-      expect(isJournalField(textarea)).toBe(false);
-    });
-
-    it('should exclude resolution_notes field', () => {
-      const textarea = document.createElement('textarea');
-      textarea.id = 'incident.resolution_notes';
-      expect(isJournalField(textarea)).toBe(false);
-    });
-
-    it('should exclude justification field', () => {
-      const textarea = document.createElement('textarea');
-      textarea.id = 'change_request.justification';
-      expect(isJournalField(textarea)).toBe(false);
-    });
-
-    it('should exclude field with description in name', () => {
-      const textarea = document.createElement('textarea');
+      textarea.id = 'incident.work_notes';
       textarea.name = 'sys_description';
-      expect(isJournalField(textarea)).toBe(false);
+      expect(api.isJournalField(textarea)).toBe(false);
+    });
+
+    it('excludes description fixture built by shared fixture', () => {
+      const { wrapper, textarea } = buildDescriptionTextarea();
+      expect(api.isJournalField(textarea)).toBe(false);
+      wrapper.remove();
+    });
+
+    it('excludes classic activity textarea inside description wrapper', () => {
+      const wrap = document.createElement('div');
+      wrap.className = 'short_description-wrapper';
+      const ta = document.createElement('textarea');
+      ta.id = 'activity-stream-textarea';
+      wrap.appendChild(ta);
+      document.body.appendChild(wrap);
+      expect(api.isJournalField(ta)).toBe(false);
+      wrap.remove();
     });
   });
 
   describe('Edge Cases', () => {
-    it('should return false for non-textarea elements', () => {
+    it('returns false for non-textarea elements and null/undefined', () => {
       const input = document.createElement('input');
       input.id = 'incident.work_notes';
-      expect(isJournalField(input)).toBe(false);
+      expect(api.isJournalField(input)).toBe(false);
+      expect(api.isJournalField(null)).toBe(false);
+      expect(api.isJournalField(undefined)).toBe(false);
+      expect(api.isJournalField(document.createElement('textarea'))).toBe(false);
+      expect(api.isJournalField(document.createElement('div'))).toBe(false);
     });
 
-    it('should return false for null element', () => {
-      expect(isJournalField(null)).toBe(false);
-    });
-
-    it('should return false for undefined element', () => {
-      expect(isJournalField(undefined)).toBe(false);
-    });
-
-    it('should return false for textarea without ID or name', () => {
-      const textarea = document.createElement('textarea');
-      expect(isJournalField(textarea)).toBe(false);
-    });
-
-    it('should return false if already enhanced', () => {
+    it('returns false if already enhanced (legacy guard)', () => {
       const textarea = document.createElement('textarea');
       textarea.id = 'incident.work_notes';
       textarea.dataset.mdSnEnhanced = 'true';
-      expect(isJournalField(textarea)).toBe(false);
+      expect(api.isJournalField(textarea)).toBe(false);
     });
 
-    it('should handle lowercase ID matching', () => {
-      // CSS selectors are case-sensitive for ID matching, but function converts to lowercase
+    it('does not match work_notes in the middle of ID', () => {
       const textarea = document.createElement('textarea');
-      textarea.id = 'incident.work_notes';
-      expect(isJournalField(textarea)).toBe(true);
+      textarea.id = 'work_notes.something_else';
+      expect(api.isJournalField(textarea)).toBe(false);
     });
 
-    it('should exclude description even if work_notes is also present', () => {
-      const textarea = document.createElement('textarea');
-      textarea.id = 'incident.description_work_notes';
-      expect(isJournalField(textarea)).toBe(false);
+    it('handles classic activity form fixture', () => {
+      const { textarea, form } = buildClassicActivityForm();
+      expect(api.isJournalField(textarea)).toBe(true);
+      if (form.parentNode) form.parentNode.removeChild(form);
     });
   });
 
-  describe('Selector Matching', () => {
-    it('should match work_notes with any prefix', () => {
-      const cases = [
-        'incident.work_notes',
-        'task.work_notes',
-        'change_request.work_notes',
-        'problem.work_notes'
-      ];
+  describe('getAdapter', () => {
+    it('returns adapters for textarea and semantic contenteditable fields, null otherwise', () => {
+      const { textarea } = buildClassicActivityForm();
+      const adapter = api.getAdapter(textarea);
+      expect(adapter).not.toBeNull();
+      expect(adapter.kind).toBe('textarea');
+      expect(adapter.read()).toBe('');
 
-      cases.forEach(id => {
-        const textarea = document.createElement('textarea');
-        textarea.id = id;
-        expect(isJournalField(textarea)).toBe(true);
-      });
+      const { wrapper, editor } = buildContentEditableJournal({ ariaLabel: 'Work notes' });
+      const ceAdapter = api.getAdapter(editor);
+      expect(ceAdapter).not.toBeNull();
+      expect(ceAdapter.kind).toBe('contenteditable');
+      expect(ceAdapter.capabilities.postDetection).toBe(false);
+
+      const { editor: generic } = buildGenericContentEditable({ ariaLabel: 'Search' });
+      expect(api.getAdapter(generic)).toBeNull();
+
+      expect(api.getAdapter(null)).toBeNull();
+      expect(api.getAdapter(document.createElement('div'))).toBeNull();
+      formCleanup();
+      wrapper.remove();
     });
 
-    it('should match comments with any prefix', () => {
-      const cases = [
-        'incident.comments',
-        'task.comments',
-        'change_request.comments'
-      ];
-
-      cases.forEach(id => {
-        const textarea = document.createElement('textarea');
-        textarea.id = id;
-        expect(isJournalField(textarea)).toBe(true);
-      });
-    });
-
-    it('should not match work_notes in the middle of ID', () => {
-      const textarea = document.createElement('textarea');
-      textarea.id = 'work_notes.something_else';
-      expect(isJournalField(textarea)).toBe(false);
-    });
+    function formCleanup() {
+      document.querySelectorAll("form").forEach(f => { if (f.parentNode) f.parentNode.removeChild(f); });
+    }
   });
 });

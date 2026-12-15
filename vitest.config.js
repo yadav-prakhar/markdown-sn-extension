@@ -14,7 +14,8 @@ export default defineConfig({
         '*.config.js',
         'coverage/**',
         'icons/**',
-        'docs/**'
+        'docs/**',
+        'editor/codemirror.bundle.js'
       ],
       thresholds: {
         lines: 80,
