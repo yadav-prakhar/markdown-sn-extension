@@ -7,7 +7,7 @@
 
 import { EditorView, keymap, lineNumbers, drawSelection } from '@codemirror/view';
 import { EditorState, EditorSelection } from '@codemirror/state';
-import { undo, redo } from '@codemirror/commands';
+import { history, undo, redo } from '@codemirror/commands';
 import { LanguageSupport, syntaxHighlighting, defaultHighlightStyle } from '@codemirror/language';
 import { markdownLanguage, markdownKeymap } from '@codemirror/lang-markdown';
 import { search, searchKeymap, highlightSelectionMatches } from '@codemirror/search';
@@ -101,6 +101,7 @@ export function createEditor({ parent, root, value = '', onChange, onShortcut } 
   const extensions = [
     lineNumbers(),
     drawSelection(),
+    history(),
     EditorState.tabSize.of(2),
     EditorView.lineWrapping,
     new LanguageSupport(markdownLanguage),
