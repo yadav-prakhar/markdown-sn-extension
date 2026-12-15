@@ -7,6 +7,28 @@ try {
   console.error('MD-SN Background: Failed to load library:', error);
 }
 
+// Import draft protocol + repository
+try {
+  importScripts('../shared/draft-protocol.js');
+  importScripts('draft-repository.js');
+  console.log('MD-SN Background: Draft repository loaded successfully');
+} catch (error) {
+  console.error('MD-SN Background: Failed to load draft repository:', error);
+}
+
+// Draft repository instance (chrome.storage.local backed)
+let draftRepository = null;
+let draftMessageHandler = null;
+try {
+  const DraftRepository = globalThis.MdSnDraftRepository;
+  if (DraftRepository) {
+    draftRepository = DraftRepository.create({ storage: chrome.storage.local });
+    draftMessageHandler = DraftRepository.createMessageHandler(draftRepository);
+  }
+} catch (error) {
+  console.error('MD-SN Background: Failed to initialize draft repository:', error);
+}
+
 // Custom alert types state
 let customAlerts = {};
 
@@ -88,7 +110,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 
 // Listen for messages from popup or content scripts
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message.action === 'convert') {
+  if (message && message.action === 'convert') {
     try {
       // Use custom alerts from message if provided, otherwise use stored customAlerts
       const alertsToUse = message.customAlerts !== undefined ? message.customAlerts : customAlerts;
@@ -99,8 +121,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
     return true;
   }
+
+  const DraftRepository = globalThis.MdSnDraftRepository;
+  if (
+    draftMessageHandler &&
+    DraftRepository &&
+    DraftRepository.isDraftMessage(message)
+  ) {
+    try {
+      return draftMessageHandler(message, sender, sendResponse);
+    } catch (error) {
+      sendResponse({ status: 'error', error: error.message });
+      return true;
+    }
+  }
 });
 
 if (typeof globalThis !== 'undefined') {
-  globalThis.__mdSn_background = { setupContextMenu, loadCustomAlerts };
+  globalThis.__mdSn_background = {
+    setupContextMenu,
+    loadCustomAlerts,
+    getDraftRepository: () => draftRepository,
+    getDraftMessageHandler: () => draftMessageHandler
+  };
 }
